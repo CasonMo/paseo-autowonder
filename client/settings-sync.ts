@@ -6,6 +6,7 @@ import {
 } from "./navigation-memory";
 
 export const MAX_SETTINGS_WRITE_ATTEMPTS = 4;
+export const NAVIGATION_COALESCE_MS = 150;
 
 export interface SettingsSnapshot {
   revision: string;
@@ -52,7 +53,10 @@ interface HostSyncState {
   chain: Promise<unknown>;
   pendingNavigation: Map<string, PendingNavigationWrite>;
   inFlightNavigation: Map<string, NavigationMemoryEntry>;
-  navScheduled: boolean;
+  navTimer: ReturnType<typeof setTimeout> | null;
+  navPromise: Promise<void> | null;
+  navRun: (() => void) | null;
+  navBurstUntil: number;
 }
 
 const hostStates = new Map<string, HostSyncState>();
@@ -65,7 +69,10 @@ function hostState(hostId: string): HostSyncState {
       chain: Promise.resolve(),
       pendingNavigation: new Map(),
       inFlightNavigation: new Map(),
-      navScheduled: false,
+      navTimer: null,
+      navPromise: null,
+      navRun: null,
+      navBurstUntil: 0,
     };
     hostStates.set(key, state);
   }
@@ -201,12 +208,21 @@ function applyNavigationWrite(
   return applyNavigationMemoryEntry(latest, pending.connectionKey, pending.entry);
 }
 
-function scheduleNavigationDrain(state: HostSyncState): Promise<void> {
-  if (state.navScheduled) return state.chain.then(() => undefined);
-  state.navScheduled = true;
-  return enqueue(state, async () => {
-    let drainBase: SettingsSnapshot | undefined;
-    try {
+function startNavigationDrain(
+  state: HostSyncState,
+  immediate: boolean,
+): Promise<void> {
+  if (state.navPromise) return state.navPromise;
+  let resolveDrain!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    resolveDrain = resolve;
+  });
+  state.navPromise = promise;
+  const run = () => {
+    state.navTimer = null;
+    state.navRun = null;
+    const drain = enqueue(state, async () => {
+      let drainBase: SettingsSnapshot | undefined;
       while (state.pendingNavigation.size > 0) {
         const next = state.pendingNavigation.entries().next();
         if (next.done) break;
@@ -226,13 +242,27 @@ function scheduleNavigationDrain(state: HostSyncState): Promise<void> {
           state.inFlightNavigation.delete(connectionKey);
         }
       }
-    } finally {
-      state.navScheduled = false;
+    });
+    const finish = () => {
+      state.navPromise = null;
+      resolveDrain();
       if (state.pendingNavigation.size > 0) {
-        void scheduleNavigationDrain(state);
+        void startNavigationDrain(state, true);
       }
-    }
-  });
+    };
+    void drain.then(finish, finish);
+  };
+  const now = Date.now();
+  if (immediate || now >= state.navBurstUntil) {
+    state.navBurstUntil = now + NAVIGATION_COALESCE_MS;
+    run();
+  } else {
+    // Only selections that follow a recent write within the short window are
+    // delayed; the first selection after idle is written immediately.
+    state.navRun = run;
+    state.navTimer = setTimeout(run, state.navBurstUntil - now);
+  }
+  return promise;
 }
 
 /**
@@ -252,7 +282,18 @@ export function queueNavigationMemory(
     base: request.base,
     transport: request.transport,
   });
-  return scheduleNavigationDrain(state);
+  return startNavigationDrain(state, false);
+}
+
+/** Flush a trailing coalesced selection immediately (e.g. when leaving the view). */
+export function flushNavigationMemory(hostId: string): void {
+  const state = hostStates.get(hostId.trim() || "host");
+  if (!state?.navTimer || !state.navRun) return;
+  clearTimeout(state.navTimer);
+  state.navTimer = null;
+  const run = state.navRun;
+  state.navRun = null;
+  run();
 }
 
 /** Latest locally queued or in-flight selection for immediate re-entry. */
@@ -269,11 +310,19 @@ export function pendingNavigationEntry(
   );
 }
 
-export function whenHostSettingsIdle(hostId: string): Promise<void> {
+export async function whenHostSettingsIdle(hostId: string): Promise<void> {
   const state = hostStates.get(hostId.trim() || "host");
-  return state ? state.chain.then(() => undefined) : Promise.resolve();
+  if (!state) return;
+  while (state.navPromise || state.pendingNavigation.size > 0) {
+    if (!state.navPromise) startNavigationDrain(state, true);
+    await state.navPromise;
+  }
+  await state.chain.then(() => undefined);
 }
 
 export function resetSettingsSyncForTests(): void {
+  for (const state of hostStates.values()) {
+    if (state.navTimer) clearTimeout(state.navTimer);
+  }
   hostStates.clear();
 }

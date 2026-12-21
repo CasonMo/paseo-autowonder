@@ -151,6 +151,15 @@ export function SettingsPanel({
   const readyDocumentCliConsent = ready ? ready.values.documentCliConsent : null;
   const readyUiLocale = ready ? ready.values.uiLocale : null;
 
+  function applyDraftState(next: SettingsDraftState) {
+    setUrl(next.url);
+    setWebBaseUrl(next.webBaseUrl);
+    setPollSeconds(next.pollSeconds);
+    setRiskRadarEnabled(next.riskRadarEnabled);
+    setDocumentCliConsent(next.documentCliConsent);
+    setUiLocale(next.uiLocale);
+  }
+
   useEffect(() => {
     if (settings.status !== "ready") return;
     const nextStored = visibleSettingsValues(settings.values);
@@ -172,24 +181,14 @@ export function SettingsPanel({
     storedRef.current = nextStored;
     if (previous === null) {
       dirtyRef.current.clear();
-      setUrl(nextStored.mcpUrl);
-      setWebBaseUrl(nextStored.webBaseUrl);
-      setPollSeconds(String(nextStored.pollIntervalSeconds));
-      setRiskRadarEnabled(nextStored.riskRadarEnabled);
-      setDocumentCliConsent(nextStored.documentCliConsent);
-      setUiLocale(nextStored.uiLocale);
+      applyDraftState(draftFromVisible(nextStored));
       setLocalError(null);
       setWebError(null);
       setPollError(null);
       return;
     }
     if (!result.changed) return;
-    setUrl(result.draft.url);
-    setWebBaseUrl(result.draft.webBaseUrl);
-    setPollSeconds(result.draft.pollSeconds);
-    setRiskRadarEnabled(result.draft.riskRadarEnabled);
-    setDocumentCliConsent(result.draft.documentCliConsent);
-    setUiLocale(result.draft.uiLocale);
+    applyDraftState(result.draft);
     if (result.updatedFields.includes("mcpUrl")) {
       invalidatePing();
       setLocalError(null);
@@ -364,13 +363,7 @@ export function SettingsPanel({
         : nextVisible;
       storedRef.current = savedVisible;
       dirtyRef.current.clear();
-      const nextDraft = draftFromVisible(savedVisible);
-      setUrl(nextDraft.url);
-      setWebBaseUrl(nextDraft.webBaseUrl);
-      setPollSeconds(nextDraft.pollSeconds);
-      setRiskRadarEnabled(nextDraft.riskRadarEnabled);
-      setDocumentCliConsent(nextDraft.documentCliConsent);
-      setUiLocale(nextDraft.uiLocale);
+      applyDraftState(draftFromVisible(savedVisible));
       toast.show(t("AutoWonder 设置已保存"), { variant: "success" });
       if (parsed.success) onSaved?.(parsed.data);
       void runPing(savedVisible.mcpUrl.trim());

@@ -10,6 +10,37 @@ export function boardRouteKey(params?: Record<string, string>): string | null {
   return `${params.workspaceId ?? ""}:${params.workitemId ?? ""}:${params.openAt ?? ""}`;
 }
 
+/**
+ * Full identity of one navigation intent. Unlike boardRouteKey (which only
+ * decides workspace/workitem actions), this includes the target section so a
+ * second link to another page of the same workspace is still recognized.
+ */
+export function boardNavigationIntentKey(
+  params: Record<string, string> | undefined,
+): string | null {
+  if (!params) return null;
+  const section = params.section ?? "";
+  const workspaceId = params.workspaceId ?? "";
+  const workitemId = params.workitemId ?? "";
+  const openAt = params.openAt ?? "";
+  if (!section && !workspaceId && !workitemId && !openAt) return null;
+  return JSON.stringify([section, workspaceId, workitemId, openAt]);
+}
+
+/** True only while the exact same navigation intent is still the consumed one. */
+export function isNavigationIntentConsumed(
+  params: Record<string, string> | undefined,
+  consumedIntentKey: string | null,
+): boolean {
+  const key = boardNavigationIntentKey(params);
+  return key !== null && key === consumedIntentKey;
+}
+
+/** Popover entry to the notification center; openAt makes repeated clicks fresh. */
+export function notificationsBoardParams(openAt: string): Record<string, string> {
+  return { section: "notifications", openAt };
+}
+
 export function resolveBoardRoute(
   params: Record<string, string> | undefined,
   fallbackWorkspaceId: number | null,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   enqueueSettingsPatch,
+  flushNavigationMemory,
   MAX_SETTINGS_WRITE_ATTEMPTS,
   pendingNavigationEntry,
   queueNavigationMemory,
@@ -211,6 +212,92 @@ test("in-flight writes survive unmount and immediate re-entry sees the pending c
   assert.deepEqual(
     (host.values.navigationMemory as Record<string, unknown>)[connectionKey],
     { workspaceId: 2, section: "overview" },
+  );
+  resetSettingsSyncForTests();
+});
+
+test("the first idle selection writes immediately and later choices coalesce in the short window", async () => {
+  resetSettingsSyncForTests();
+  const hostId = "host-coalesce-window";
+  const host = new FakeSettingsHost({ navigationMemory: {} });
+  const base = { revision: host.revision, values: clone(host.values) };
+  const first = queueNavigationMemory({
+    hostId,
+    transport: host,
+    connectionKey,
+    entry: { workspaceId: 1, section: "overview" },
+    mode: "select",
+    base,
+  });
+  await first;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(host.writes.length, 1);
+  assert.deepEqual(
+    (host.values.navigationMemory as Record<string, unknown>)[connectionKey],
+    { workspaceId: 1, section: "overview" },
+  );
+
+  const second = queueNavigationMemory({
+    hostId,
+    transport: host,
+    connectionKey,
+    entry: { workspaceId: 1, section: "tools" },
+    mode: "select",
+    base,
+  });
+  const third = queueNavigationMemory({
+    hostId,
+    transport: host,
+    connectionKey,
+    entry: { workspaceId: 1, section: "skills" },
+    mode: "select",
+    base,
+  });
+  assert.deepEqual(pendingNavigationEntry(hostId, connectionKey), {
+    workspaceId: 1,
+    section: "skills",
+  });
+  await Promise.all([second, third]);
+  await whenHostSettingsIdle(hostId);
+  assert.equal(host.writes.length, 2);
+  assert.deepEqual(
+    (host.values.navigationMemory as Record<string, unknown>)[connectionKey],
+    { workspaceId: 1, section: "skills" },
+  );
+  resetSettingsSyncForTests();
+});
+
+test("flushing on exit submits a coalesced trailing selection promptly", async () => {
+  resetSettingsSyncForTests();
+  const hostId = "host-flush-exit";
+  const host = new FakeSettingsHost({ navigationMemory: {} });
+  const base = { revision: host.revision, values: clone(host.values) };
+  await queueNavigationMemory({
+    hostId,
+    transport: host,
+    connectionKey,
+    entry: { workspaceId: 1, section: "overview" },
+    mode: "select",
+    base,
+  });
+  const trailing = queueNavigationMemory({
+    hostId,
+    transport: host,
+    connectionKey,
+    entry: { workspaceId: 1, section: "tools" },
+    mode: "select",
+    base,
+  });
+  flushNavigationMemory(hostId);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const writesAfterFlush = host.writes.length;
+  await trailing;
+  await whenHostSettingsIdle(hostId);
+  assert.equal(writesAfterFlush, 2);
+  assert.equal(host.writes.length, 2);
+  assert.deepEqual(
+    (host.values.navigationMemory as Record<string, unknown>)[connectionKey],
+    { workspaceId: 1, section: "tools" },
   );
   resetSettingsSyncForTests();
 });

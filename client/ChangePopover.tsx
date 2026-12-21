@@ -18,6 +18,7 @@ import { useChanges } from "./changes";
 import { awConnectionScope, changesKey } from "./query";
 import { errorMessage, formatDateTime } from "./lib";
 import { I18nProvider, preferenceFromSettings, useI18n } from "./i18n";
+import { notificationsBoardParams } from "./board-route";
 
 let openNonce = 0;
 
@@ -152,7 +153,11 @@ function ChangePopoverContent({
   }
 
   function openNotifications() {
-    openScreen({ screenId: BOARD_SCREEN, params: { section: "notifications" } });
+    openNonce += 1;
+    openScreen({
+      screenId: BOARD_SCREEN,
+      params: notificationsBoardParams(`${Date.now()}-${openNonce}`),
+    });
     close();
   }
 

@@ -1,5 +1,9 @@
+import {
+  navigationMemoryEntrySchema,
+  navigationMemorySchema,
+} from "../shared/contracts";
 import { asNumber } from "./lib";
-import { DEFAULT_SECTION, isSectionId, resolveSectionParam } from "./navigation";
+import { DEFAULT_SECTION, resolveSectionParam } from "./navigation";
 
 export interface NavigationMemoryEntry {
   workspaceId: number;
@@ -26,29 +30,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isWorkspaceId(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
-
 export function normalizeNavigationEntry(value: unknown): NavigationMemoryEntry | null {
-  if (!isRecord(value)) return null;
-  if (!isWorkspaceId(value.workspaceId)) return null;
-  if (typeof value.section !== "string" || !isSectionId(value.section)) return null;
-  return { workspaceId: value.workspaceId, section: value.section };
+  const parsed = navigationMemoryEntrySchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 /** Unknown pages and malformed entries are ignored without invalidating settings. */
 export function normalizeNavigationMemory(
   value: unknown,
 ): Record<string, NavigationMemoryEntry> {
-  if (!isRecord(value)) return {};
-  const result: Record<string, NavigationMemoryEntry> = {};
-  for (const [connectionKey, raw] of Object.entries(value)) {
-    if (!connectionKey) continue;
-    const entry = normalizeNavigationEntry(raw);
-    if (entry) result[connectionKey] = entry;
-  }
-  return result;
+  const parsed = navigationMemorySchema.safeParse(value);
+  return parsed.success ? parsed.data : {};
 }
 
 export function readNavigationMemoryEntry(
@@ -66,6 +58,17 @@ export function navigationEntriesEqual(
   if (left === right) return true;
   if (!left || !right) return false;
   return left.workspaceId === right.workspaceId && left.section === right.section;
+}
+
+/** Whether the next workspace/section equals the location already on screen. */
+export function locationEquals(
+  current: { workspaceId: number | null; section: string },
+  next: NavigationMemoryEntry,
+): boolean {
+  return (
+    current.workspaceId === next.workspaceId &&
+    current.section === next.section
+  );
 }
 
 /** Merges one connection entry while preserving every other stored field. */

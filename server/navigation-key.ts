@@ -1,8 +1,8 @@
 import type { z } from "zod";
-import { navigationMemoryEntrySchema } from "../shared/contracts";
+import { navigationMemorySchema } from "../shared/contracts";
 import { hashMcpUrl } from "./notification-store";
 
-type NavigationMemoryEntry = z.infer<typeof navigationMemoryEntrySchema>;
+type NavigationMemoryEntry = z.infer<typeof navigationMemorySchema>[string];
 
 export interface ConnectionKeySettingsState {
   status: "ready" | "invalid";
@@ -51,17 +51,13 @@ export function resolveConnectionKeyResponse(
     return { status: "unconfigured", revision: state.revision };
   }
   const key = navigationConnectionKey(hostId, url);
-  const memoryMap =
-    typeof state.values?.navigationMemory === "object" &&
-    state.values.navigationMemory !== null &&
-    !Array.isArray(state.values.navigationMemory)
-      ? (state.values.navigationMemory as Record<string, unknown>)
-      : {};
-  const parsedMemory = navigationMemoryEntrySchema.safeParse(memoryMap[key]);
+  const parsedMemory = navigationMemorySchema.safeParse(
+    state.values?.navigationMemory,
+  );
   return {
     status: "ready",
     revision: state.revision,
     key,
-    memory: parsedMemory.success ? parsedMemory.data : null,
+    memory: parsedMemory.success ? (parsedMemory.data[key] ?? null) : null,
   };
 }

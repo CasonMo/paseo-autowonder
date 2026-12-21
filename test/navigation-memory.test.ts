@@ -3,6 +3,7 @@ import test from "node:test";
 import { planBoardRoute } from "../client/board-route";
 import {
   chooseInitialNavigationMemory,
+  locationEquals,
   normalizeNavigationMemory,
   planInitialWorkspace,
   readNavigationMemoryEntry,
@@ -185,5 +186,36 @@ test("initial memory prefers local pending, then revision-matched server memory"
       current: null,
     }),
     server,
+  );
+});
+
+test("re-clicking the selected page or workspace is not a new location", () => {
+  assert.equal(
+    locationEquals(
+      { workspaceId: 2, section: "overview" },
+      { workspaceId: 2, section: "overview" },
+    ),
+    true,
+  );
+  assert.equal(
+    locationEquals(
+      { workspaceId: 2, section: "overview" },
+      { workspaceId: 2, section: "tools" },
+    ),
+    false,
+  );
+  assert.equal(
+    locationEquals(
+      { workspaceId: 2, section: "overview" },
+      { workspaceId: 4, section: "overview" },
+    ),
+    false,
+  );
+  assert.equal(
+    locationEquals(
+      { workspaceId: null, section: "overview" },
+      { workspaceId: 2, section: "overview" },
+    ),
+    false,
   );
 });

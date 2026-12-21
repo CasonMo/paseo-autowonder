@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  boardNavigationIntentKey,
   boardRouteKey,
+  isNavigationIntentConsumed,
   isWorkspaceAvailable,
+  notificationsBoardParams,
   planBoardRoute,
   resolveBoardRoute,
 } from "../client/board-route";
@@ -67,4 +70,66 @@ test("invalid workspaces invalidate route opens", () => {
     workspaceId: 4,
   });
   assert.deepEqual(planBoardRoute(undefined, projects, 2), { kind: "none" });
+});
+
+test("navigation intent identity includes section, workspace, workitem and openAt", () => {
+  const base = {
+    section: "workitems",
+    workspaceId: "4",
+    workitemId: "7",
+    openAt: "1",
+  };
+  assert.equal(boardNavigationIntentKey(base), boardNavigationIntentKey({ ...base }));
+  assert.notEqual(
+    boardNavigationIntentKey(base),
+    boardNavigationIntentKey({ ...base, section: "overview" }),
+  );
+  assert.notEqual(
+    boardNavigationIntentKey(base),
+    boardNavigationIntentKey({ ...base, workspaceId: "5" }),
+  );
+  assert.notEqual(
+    boardNavigationIntentKey(base),
+    boardNavigationIntentKey({ ...base, workitemId: "8" }),
+  );
+  assert.notEqual(
+    boardNavigationIntentKey(base),
+    boardNavigationIntentKey({ ...base, openAt: "2" }),
+  );
+  assert.equal(boardNavigationIntentKey({}), null);
+  assert.equal(boardNavigationIntentKey(undefined), null);
+});
+
+test("consumed intent suppression allows new sections, repeated notifications and resets", () => {
+  const firstWorkspacePage = { section: "overview", workspaceId: "4" };
+  const secondWorkspacePage = { section: "skills", workspaceId: "4" };
+  const consumedWorkspacePage = boardNavigationIntentKey(firstWorkspacePage);
+  assert.equal(
+    isNavigationIntentConsumed(firstWorkspacePage, consumedWorkspacePage),
+    true,
+  );
+  assert.equal(
+    isNavigationIntentConsumed(secondWorkspacePage, consumedWorkspacePage),
+    false,
+  );
+
+  const firstNotification = notificationsBoardParams("100-1");
+  const secondNotification = notificationsBoardParams("100-2");
+  const consumedNotification = boardNavigationIntentKey(firstNotification);
+  assert.equal(
+    isNavigationIntentConsumed(firstNotification, consumedNotification),
+    true,
+  );
+  assert.equal(
+    isNavigationIntentConsumed(secondNotification, consumedNotification),
+    false,
+  );
+  // Switching connections must still suppress the exact same old link.
+  assert.equal(
+    isNavigationIntentConsumed(notificationsBoardParams("100-1"), consumedNotification),
+    true,
+  );
+  // A normal entry has no intent and clears the previous consumed marker.
+  assert.equal(boardNavigationIntentKey({}), null);
+  assert.equal(isNavigationIntentConsumed({}, consumedNotification), false);
 });
