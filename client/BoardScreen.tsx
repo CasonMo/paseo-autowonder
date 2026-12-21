@@ -43,6 +43,7 @@ import { resolveSectionParam } from "./navigation";
 import {
   boardNavigationIntentKey,
   boardRouteKey,
+  invalidBoardRouteMemory,
   isNavigationIntentConsumed,
   isWorkspaceAvailable,
   planBoardRoute,
@@ -680,7 +681,10 @@ function WorkbenchSession({
           workitemId: plan.workitemId,
           message: t("目标工作区不可用或无权限"),
         });
+        return;
       }
+      const landed = invalidBoardRouteMemory(plan, explicitSection, activeWorkspaceId);
+      if (landed) remember(landed);
       return;
     }
     if (plan.kind === "select-workspace") {

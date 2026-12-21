@@ -1,4 +1,5 @@
 import { asNumber } from "./lib";
+import type { NavigationMemoryEntry } from "./navigation-memory";
 
 /**
  * Route identity for one deep link. `openAt` gives repeated clicks on the same
@@ -67,6 +68,23 @@ export type BoardRoutePlan =
   | { kind: "select-workspace"; workspaceId: number }
   | { kind: "open"; workspaceId: number; workitemId: number }
   | { kind: "invalid"; workspaceId: number; workitemId: number | null };
+
+/**
+ * A workspace-only link to an unavailable workspace has no workitem error, so
+ * the user lands on the explicit page inside the valid fallback workspace.
+ * Remember that actual landing location. Workitem links and empty project
+ * lists must not rewrite memory.
+ */
+export function invalidBoardRouteMemory(
+  plan: BoardRoutePlan,
+  explicitSection: string | null,
+  activeWorkspaceId: number | null,
+): NavigationMemoryEntry | null {
+  if (plan.kind !== "invalid") return null;
+  if (plan.workitemId !== null) return null;
+  if (!explicitSection || activeWorkspaceId === null) return null;
+  return { workspaceId: activeWorkspaceId, section: explicitSection };
+}
 
 /**
  * Decides what a deep link should do for the current workspace list.
