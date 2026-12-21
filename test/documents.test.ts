@@ -4,10 +4,28 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  documentDownloadArgs,
   downloadWorkitemDocument,
   previewWorkitemDocument,
   readPreviewText,
 } from "../server/documents";
+
+test("document downloads run the scoped AutoWonder CLI package", () => {
+  const args = documentDownloadArgs(
+    "0.3.48",
+    "https://autowonder.example.com/app/sdlc",
+    42,
+    "/tmp/aw-docs",
+    "design.md",
+  );
+  assert.equal(args[0], "-y");
+  assert.equal(args[1], "@alicloud/autowonder@0.3.48");
+  assert.deepEqual(args.slice(2, 4), ["workitem", "download"]);
+  assert.ok(args.includes("--server-url"));
+  assert.ok(args.includes("--output-dir"));
+  assert.deepEqual(args.slice(-3), ["--file", "design.md", "--json"]);
+  assert.ok(!args.some((arg) => arg.startsWith("autowonder@")));
+});
 
 test("document operations require explicit CLI consent", async () => {
   const download = await downloadWorkitemDocument(

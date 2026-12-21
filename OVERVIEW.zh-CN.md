@@ -8,7 +8,7 @@ AutoWonder 工作台把 AutoWonder 带进 Paseo，覆盖工单、数字员工、
 
 界面提供英文和简体中文，默认跟随 Paseo 应用语言，也可以在插件设置中单独指定。
 
-风险雷达默认开启，可在设置中关闭。下载工单文档需要 AutoWonder CLI；插件会先征求确认，确认后通过 `npx` 从 npm 下载并运行 CLI，取消则不会安装。文档下载 token 由 AutoWonder MCP 临时签发，只用于本次命令，不会写入磁盘。CLI 会把下载内容写入本机插件数据目录。
+风险雷达默认开启，可在设置中关闭。下载工单文档需要 AutoWonder CLI；插件会先征求确认，确认后通过 `npx -y @alicloud/autowonder@版本号` 从 npm 下载并运行 CLI，取消则不会安装。文档下载 token 由 AutoWonder MCP 临时签发，只用于本次命令，不会写入磁盘。CLI 会把下载内容写入本机插件数据目录。
 
 ## 能力
 

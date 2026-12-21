@@ -548,7 +548,7 @@ export function WorkitemDocuments({
             <Card theme={theme} style={{ padding: compact ? 12 : 14 }}>
               <Text style={textStyle(theme, 12)}>
                 {t(
-                  "下载工单文档需要 AutoWonder CLI。插件会通过 `npx -y autowonder@版本号` 从 npm 下载并运行该 CLI；如果关闭或取消，不会安装任何软件。",
+                  "下载工单文档需要 AutoWonder CLI。插件会通过 `npx -y @alicloud/autowonder@版本号` 从 npm 下载并运行该 CLI；如果关闭或取消，不会安装任何软件。",
                 )}
               </Text>
               <Text style={textStyle(theme, 11, true)}>

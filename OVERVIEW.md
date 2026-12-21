@@ -8,7 +8,7 @@ Add the AutoWonder MCP URL in the plugin settings. The URL normally contains a p
 
 The interface is available in English and Simplified Chinese. It follows the Paseo app language by default; the language can also be set explicitly in the plugin settings.
 
-The risk radar is enabled by default and can be turned off in settings. Document downloads require the AutoWonder CLI. The plugin asks for confirmation before it downloads the CLI from npm with `npx`; declining leaves the CLI uninstalled. A temporary download token is minted by AutoWonder MCP, used only for the requested command, and is not written to disk. The CLI writes downloads under local plugin data.
+The risk radar is enabled by default and can be turned off in settings. Document downloads require the AutoWonder CLI. The plugin asks for confirmation before it downloads the CLI from npm with `npx -y @alicloud/autowonder@<version>`; declining leaves the CLI uninstalled. A temporary download token is minted by AutoWonder MCP, used only for the requested command, and is not written to disk. The CLI writes downloads under local plugin data.
 
 ## Capabilities
 

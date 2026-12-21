@@ -541,7 +541,7 @@ const en: Record<string, string> = {
   "已下载 {{count}} 个文档": "Downloaded {{count}} documents",
   "已下载到本机：": "Downloaded locally:",
   "下载通过 AutoWonder CLI，首次使用需要允许下载 CLI。": "Downloads use the AutoWonder CLI. Allow the CLI download the first time.",
-  "下载工单文档需要 AutoWonder CLI。插件会通过 `npx -y autowonder@版本号` 从 npm 下载并运行该 CLI；如果关闭或取消，不会安装任何软件。": "Downloading workitem documents requires the AutoWonder CLI. The plugin runs `npx -y autowonder@<version>` to download and run it from npm. If you cancel, nothing is installed.",
+  "下载工单文档需要 AutoWonder CLI。插件会通过 `npx -y @alicloud/autowonder@版本号` 从 npm 下载并运行该 CLI；如果关闭或取消，不会安装任何软件。": "Downloading workitem documents requires the AutoWonder CLI. The plugin runs `npx -y @alicloud/autowonder@<version>` to download and run it from npm. If you cancel, nothing is installed.",
   "CLI 只在本次操作中运行，token 由 AutoWonder MCP 临时签发，不会写入磁盘。": "The CLI runs only for this operation. A temporary token is issued by AutoWonder MCP and is not written to disk.",
   "工单类型：{{label}}": "Workitem type: {{label}}",
   "MCP 动态发现 {{count}} 个工具，新增工具无需更新插件。": "{{count}} tools discovered from MCP. New tools require no plugin update.",

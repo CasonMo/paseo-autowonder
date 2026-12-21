@@ -38,6 +38,31 @@ export interface PreviewResult {
 
 const PREVIEW_MAX_BYTES = 512 * 1024;
 const PREVIEW_MAX_CHARS = 200_000;
+const AUTOWONDER_CLI_PACKAGE = "@alicloud/autowonder";
+
+export function documentDownloadArgs(
+  runtimeVersion: string,
+  serverUrl: string,
+  workitemId: number,
+  outputDir: string,
+  fileName?: string,
+): string[] {
+  const args = [
+    "-y",
+    `${AUTOWONDER_CLI_PACKAGE}@${runtimeVersion}`,
+    "workitem",
+    "download",
+    "--server-url",
+    serverUrl,
+    "--workitem-id",
+    String(workitemId),
+    "--output-dir",
+    outputDir,
+  ];
+  if (fileName) args.push("--file", fileName);
+  args.push("--json");
+  return args;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -94,7 +119,7 @@ async function mintCliToken(
   if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
     throw new Error("AutoWonder 返回的文档服务地址仅支持 http 或 https。");
   }
-  const envName = asString(data.tokenEnvName) || "AUTOWONDER_TOKEN";
+  const envName = asString(data.tokenEnvName) || "AUTOWONDER_DOWNLOAD_TOKEN";
   if (!/^AUTOWONDER_[A-Z_]*TOKEN$/.test(envName)) {
     throw new Error("AutoWonder 返回的 CLI token 环境变量名不合法。");
   }
@@ -235,20 +260,13 @@ export async function downloadWorkitemDocument(
       timestamp,
     );
     fs.mkdirSync(outputDir, { recursive: true });
-    const args = [
-      "-y",
-      `autowonder@${token.runtimeVersion}`,
-      "workitem",
-      "download",
-      "--server-url",
+    const args = documentDownloadArgs(
+      token.runtimeVersion,
       token.serverUrl,
-      "--workitem-id",
-      String(workitemId),
-      "--output-dir",
+      workitemId,
       outputDir,
-    ];
-    if (trimmedName) args.push("--file", trimmedName);
-    args.push("--json");
+      trimmedName || undefined,
+    );
     const result = await execCommand("npx", args, {
       env: { ...process.env, [token.envName]: token.token },
       timeout: 180_000,
