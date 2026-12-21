@@ -27,6 +27,7 @@ const SUMMARY_DATE_FIELDS = new Set(["gmtCreate", "gmtModified"]);
 interface SummaryEntry {
   label: string;
   display: string;
+  forceLong?: boolean;
 }
 
 function sectionTitleStyle(theme: PluginTheme): TextStyle {
@@ -74,6 +75,14 @@ function localizedValue(value: unknown, t: (text: string) => string): string {
   return t(formatValue(value));
 }
 
+function isLongSummaryEntry(entry: SummaryEntry, threshold: number): boolean {
+  return (
+    entry.forceLong === true ||
+    entry.display.length > threshold ||
+    entry.display.includes("\n")
+  );
+}
+
 export function WorkitemDetail({
   data,
   workspaceId,
@@ -105,10 +114,14 @@ export function WorkitemDetail({
   const summaryEntries: SummaryEntry[] = [];
   const seenSummaryLabels = new Set<string>();
 
-  function addSummaryEntry(label: string, display: string | undefined) {
+  function addSummaryEntry(
+    label: string,
+    display: string | undefined,
+    forceLong = false,
+  ) {
     if (!display || !display.trim() || seenSummaryLabels.has(label)) return;
     seenSummaryLabels.add(label);
-    summaryEntries.push({ label, display });
+    summaryEntries.push({ label, display, forceLong });
   }
 
   for (const field of resource.summaryFields ?? []) {
@@ -150,7 +163,7 @@ export function WorkitemDetail({
   addSummaryEntry("计划开始", formattedDate(data.scheduledStartAt));
   addSummaryEntry("实际触发", formattedDate(data.scheduledStartTriggeredAt));
   addSummaryEntry("标签", tagsText(data.tags));
-  addSummaryEntry("来源", asString(data.sourceUrl) || undefined);
+  addSummaryEntry("来源", asString(data.sourceUrl) || undefined, true);
   addSummaryEntry("最近评论", formattedDate(data.myLastCommentAt));
   addSummaryEntry(
     "外部协作",
@@ -159,9 +172,17 @@ export function WorkitemDetail({
       : localizedValue(data.externalCollaboration, t),
   );
 
+  const orderedSummaryEntries = [
+    ...summaryEntries.filter(
+      (entry) => !isLongSummaryEntry(entry, longValueThreshold),
+    ),
+    ...summaryEntries.filter((entry) =>
+      isLongSummaryEntry(entry, longValueThreshold),
+    ),
+  ];
+
   function renderSummaryEntry(entry: SummaryEntry) {
-    const isLong =
-      entry.display.length > longValueThreshold || entry.display.includes("\n");
+    const isLong = isLongSummaryEntry(entry, longValueThreshold);
     return (
       <View
         key={entry.label}
@@ -240,9 +261,9 @@ export function WorkitemDetail({
             <Badge label={t("待决策")} theme={theme} tone="warning" />
           ) : null}
         </Row>
-        {summaryEntries.length > 0 ? (
+        {orderedSummaryEntries.length > 0 ? (
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {summaryEntries.map(renderSummaryEntry)}
+            {orderedSummaryEntries.map(renderSummaryEntry)}
           </View>
         ) : (
           <Text style={textStyle(theme, 12, true)}>{t("暂无摘要。")}</Text>

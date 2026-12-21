@@ -12,7 +12,7 @@ import { Badge, Button, Divider, Loading, Row, textStyle } from "../components";
 import { canPauseDispatch } from "../executions/model";
 import { awKey, optionsKey } from "../query";
 import { useAwScope } from "../scope";
-import { isDeliveryStateReady } from "./model";
+import { buildDeliverySummary, isDeliveryStateReady } from "./model";
 import {
   asArray,
   asNumber,
@@ -93,11 +93,18 @@ export function WorkitemDelivery({
   const recovery = asRecord(recoveryQuery.data);
   const executions = asArray(recovery.executions).map(asRecord);
   const restarts = asArray(recovery.restarts).map(asRecord);
-  const deliveryStateReady = isDeliveryStateReady({
+  const deliveryState = {
     isSuccess: recoveryQuery.isSuccess,
     isFetching: recoveryQuery.isFetching,
     isError: recoveryQuery.isError,
     closed: recovery.closed,
+  };
+  const deliveryStateReady = isDeliveryStateReady(deliveryState);
+  const delivery = buildDeliverySummary({
+    state: deliveryState,
+    executions,
+    restarts,
+    t,
   });
   const agents = listItems(agentsQuery.data, "items");
   const agentNames = useMemo(() => {
@@ -121,47 +128,6 @@ export function WorkitemDelivery({
     }
     return map;
   }, [executions, agentNames]);
-  const executionSummary = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const execution of executions) {
-      const status = asString(execution.status) || "UNKNOWN";
-      counts.set(status, (counts.get(status) ?? 0) + 1);
-    }
-    return [...counts.entries()]
-      .map(([status, count]) => `${t(displayStatus(status)) || status} ${count}`)
-      .join(" · ");
-  }, [executions, t]);
-  const deliveryStateKnown =
-    recoveryQuery.isSuccess &&
-    !recoveryQuery.isError &&
-    typeof recovery.closed === "boolean";
-  const statusLabel = deliveryStateKnown
-    ? recovery.closed === true
-      ? t("已关闭")
-      : t("未关闭")
-    : recoveryQuery.error
-      ? t("交付状态未就绪")
-      : recoveryQuery.isLoading || recoveryQuery.isFetching
-        ? t("加载中…")
-        : t("交付状态未就绪");
-  const statusTone: "muted" | "accent" | "warning" = deliveryStateKnown
-    ? recovery.closed === true
-      ? "muted"
-      : "accent"
-    : recoveryQuery.error
-      ? "warning"
-      : "muted";
-  const executionCountText = deliveryStateKnown ? String(executions.length) : "—";
-  const restartCountText = deliveryStateKnown ? String(restarts.length) : "—";
-  const statusSummary = deliveryStateKnown
-    ? executionSummary || t("暂无执行记录")
-    : "";
-  const deliverySummary = [
-    `${t("执行记录")} ${executionCountText}`,
-    `${t("重启记录")} ${restartCountText}`,
-    ...(statusSummary ? [statusSummary] : []),
-  ].join(" · ");
-
   useEffect(() => {
     setConfirmKey(null);
   }, [recovery.closed, recoveryQuery.isFetching]);
@@ -236,7 +202,14 @@ export function WorkitemDelivery({
   return (
     <View style={{ gap: 10 }}>
       <Row gap={8} wrap>
-        <View style={{ flex: 1, minWidth: compact ? 150 : 200, gap: 4 }}>
+        <View
+          style={{
+            width: compact ? "100%" : undefined,
+            flex: compact ? undefined : 1,
+            minWidth: compact ? undefined : 200,
+            gap: 4,
+          }}
+        >
           <Row gap={6} wrap>
             <Text
               style={{
@@ -248,16 +221,69 @@ export function WorkitemDelivery({
             >
               {t("交付")}
             </Text>
-            <Badge label={statusLabel} theme={theme} tone={statusTone} />
+            <Badge
+              label={delivery.statusLabel}
+              theme={theme}
+              tone={delivery.statusTone}
+            />
           </Row>
           <Text
             translate={false}
             style={{ ...textStyle(theme, 11, true), lineHeight: 16 }}
           >
-            {deliverySummary}
+            {delivery.summaryLine}
           </Text>
         </View>
-        <Row gap={6}>
+        <View
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 6,
+            maxWidth: "100%",
+          }}
+        >
+          {recoveryQuery.isSuccess && !recoveryQuery.isError ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                recordsOpen ? t("收起执行与重启记录") : t("展开执行与重启记录")
+              }
+              accessibilityState={{ expanded: recordsOpen }}
+              onPress={toggleRecords}
+              style={({ pressed }) => ({
+                minHeight: 36,
+                maxWidth: "100%",
+                flexShrink: 1,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surface2,
+                opacity: pressed ? 0.75 : 1,
+              })}
+            >
+              <Icon
+                name={recordsOpen ? "ChevronUp" : "ChevronDown"}
+                size={14}
+                color={theme.colors.foreground}
+              />
+              <Text
+                style={{
+                  color: theme.colors.foreground,
+                  fontSize: 12,
+                  fontWeight: "500",
+                  flexShrink: 1,
+                }}
+              >
+                {recordsOpen ? t("收起执行与重启记录") : t("展开执行与重启记录")}
+              </Text>
+            </Pressable>
+          ) : null}
           <Button
             label={recoveryQuery.isFetching ? "刷新中…" : "刷新"}
             theme={theme}
@@ -268,7 +294,7 @@ export function WorkitemDelivery({
           />
           <Button
             label={
-              deliveryStateKnown
+              delivery.stateKnown
                 ? recovery.closed === true
                   ? "重新打开"
                   : confirmKey === "close-workitem"
@@ -279,7 +305,7 @@ export function WorkitemDelivery({
             theme={theme}
             compact={compact}
             tone={
-              deliveryStateKnown && recovery.closed === false ? "danger" : "default"
+              delivery.stateKnown && recovery.closed === false ? "danger" : "default"
             }
             disabled={!deliveryStateReady || busy !== null}
             onPress={() => {
@@ -291,7 +317,7 @@ export function WorkitemDelivery({
               );
             }}
           />
-        </Row>
+        </View>
       </Row>
 
       {recoveryQuery.isLoading ? (
@@ -313,43 +339,6 @@ export function WorkitemDelivery({
 
       {recoveryQuery.isSuccess && !recoveryQuery.isError ? (
         <>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={
-              recordsOpen ? t("收起执行与重启记录") : t("展开执行与重启记录")
-            }
-            accessibilityState={{ expanded: recordsOpen }}
-            onPress={toggleRecords}
-            style={({ pressed }) => ({
-              minHeight: 36,
-              alignSelf: "flex-start",
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              paddingHorizontal: 10,
-              paddingVertical: 8,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surface2,
-              opacity: pressed ? 0.75 : 1,
-            })}
-          >
-            <Icon
-              name={recordsOpen ? "ChevronUp" : "ChevronDown"}
-              size={14}
-              color={theme.colors.foreground}
-            />
-            <Text
-              style={{
-                color: theme.colors.foreground,
-                fontSize: 12,
-                fontWeight: "500",
-              }}
-            >
-              {recordsOpen ? t("收起执行与重启记录") : t("展开执行与重启记录")}
-            </Text>
-          </Pressable>
           {recordsOpen ? (
             <>
               <View style={{ gap: 7 }}>

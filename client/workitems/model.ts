@@ -3,7 +3,7 @@ import {
   WORKITEMS_PER_STATUS,
   type WorkitemStatusCategory,
 } from "../../shared/contracts";
-import { asNumber, asString } from "../lib";
+import { asNumber, asString, displayStatus } from "../lib";
 
 export type MineTab = "all" | "pending" | "created" | "assigned" | "watched" | "commented";
 export type TypeFilter = "all" | "REQ" | "BUG" | "TASK";
@@ -275,16 +275,83 @@ export function workitemAssigneeText(
   return fallback && fallback !== "未指派" ? fallback : unassignedLabel;
 }
 
-export function isDeliveryStateReady(input: {
+interface DeliveryStateInput {
   isSuccess: boolean;
   isFetching: boolean;
   isError: boolean;
   closed: unknown;
-}): boolean {
+}
+
+export function isDeliveryStateReady(input: DeliveryStateInput): boolean {
   return (
     input.isSuccess &&
     !input.isFetching &&
     !input.isError &&
     typeof input.closed === "boolean"
   );
+}
+
+function summarizeExecutionStatuses(
+  executions: Record<string, unknown>[],
+  t: (text: string) => string,
+): string {
+  const counts = new Map<string, number>();
+  for (const execution of executions) {
+    const status = asString(execution.status) || "UNKNOWN";
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([status, count]) => `${t(displayStatus(status)) || status} ${count}`)
+    .join(" · ");
+}
+
+interface DeliverySummary {
+  stateKnown: boolean;
+  statusLabel: string;
+  statusTone: "muted" | "accent" | "warning";
+  summaryLine: string;
+}
+
+export function buildDeliverySummary(input: {
+  state: DeliveryStateInput;
+  executions: Record<string, unknown>[];
+  restarts: Record<string, unknown>[];
+  t: (text: string) => string;
+}): DeliverySummary {
+  const { state, executions, restarts, t } = input;
+  const stateKnown =
+    state.isSuccess && !state.isError && typeof state.closed === "boolean";
+  const statusLabel = stateKnown
+    ? state.closed === true
+      ? t("已关闭")
+      : t("未关闭")
+    : state.isError
+      ? t("交付状态未就绪")
+      : state.isFetching
+        ? t("加载中…")
+        : t("交付状态未就绪");
+  const statusTone: "muted" | "accent" | "warning" = stateKnown
+    ? state.closed === true
+      ? "muted"
+      : "accent"
+    : state.isError
+      ? "warning"
+      : "muted";
+  const executionCount = executions.length;
+  const restartCount = restarts.length;
+  const executionSummary = summarizeExecutionStatuses(executions, t);
+  const statusSummary = stateKnown
+    ? executionSummary || t("暂无执行记录")
+    : "";
+  const summaryLine = [
+    `${t("执行记录")} ${stateKnown ? executionCount : "—"}`,
+    `${t("重启记录")} ${stateKnown ? restartCount : "—"}`,
+    ...(statusSummary ? [statusSummary] : []),
+  ].join(" · ");
+  return {
+    stateKnown,
+    statusLabel,
+    statusTone,
+    summaryLine,
+  };
 }
