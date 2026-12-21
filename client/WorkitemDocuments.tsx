@@ -3,7 +3,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { copyText, Modal, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { View } from "react-native";
+import { View, type TextStyle } from "react-native";
 import { Text } from "./Text";
 import { useI18n } from "./i18n";
 import { WideModal } from "./WideModal";
@@ -52,6 +52,15 @@ function formatSize(value: unknown): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function sectionTitleStyle(theme: PluginTheme): TextStyle {
+  return {
+    color: theme.colors.foreground,
+    fontSize: 14,
+    fontWeight: "600",
+    lineHeight: 20,
+  };
 }
 
 export function WorkitemDocuments({
@@ -225,27 +234,34 @@ export function WorkitemDocuments({
   return (
     <>
       <View style={{ gap: 8 }}>
-        <Row gap={8} wrap>
+        <View style={{ gap: 5 }}>
+          <Row gap={8} wrap>
+            <View style={{ flex: 1, minWidth: 64 }}>
+              <Text style={sectionTitleStyle(theme)}>{t("文档")}</Text>
+            </View>
+            <Row gap={6}>
+              <Button
+                label={documentsQuery.isFetching ? "刷新中…" : "刷新"}
+                theme={theme}
+                compact
+                icon="RefreshCw"
+                disabled={documentsQuery.isFetching}
+                onPress={() => void documentsQuery.refetch()}
+              />
+              <Button
+                label={busy === "download" ? "下载中…" : "全部下载"}
+                theme={theme}
+                compact
+                icon="Download"
+                disabled={busy !== null || documents.length === 0}
+                onPress={() => requestDownload()}
+              />
+            </Row>
+          </Row>
           <Text style={textStyle(theme, 10, true)}>
             {t("下载通过 AutoWonder CLI，首次使用需要允许下载 CLI。")}
           </Text>
-          <Button
-            label={documentsQuery.isFetching ? "刷新中…" : "刷新"}
-            theme={theme}
-            compact
-            icon="RefreshCw"
-            disabled={documentsQuery.isFetching}
-            onPress={() => void documentsQuery.refetch()}
-          />
-          <Button
-            label={busy === "download" ? "下载中…" : "全部下载"}
-            theme={theme}
-            compact
-            icon="Download"
-            disabled={busy !== null || documents.length === 0}
-            onPress={() => requestDownload()}
-          />
-        </Row>
+        </View>
 
         {documentsQuery.isLoading ? <Loading theme={theme} label="读取文档…" /> : null}
         {documentsQuery.error ? (
@@ -278,72 +294,108 @@ export function WorkitemDocuments({
                 .filter(Boolean)
                 .join(" · ");
               const confirmingDelete = deleteId === artifactId;
+              const actions = (
+                <Row gap={6}>
+                  {fileName ? (
+                    <Button
+                      label={busy === "preview" ? t("加载中…") : t("预览")}
+                      theme={theme}
+                      compact
+                      iconOnly
+                      icon="Eye"
+                      disabled={busy !== null}
+                      onPress={() => requestPreview(fileName)}
+                    />
+                  ) : null}
+                  <Button
+                    label={busy === "download" ? "下载中…" : "下载"}
+                    theme={theme}
+                    compact
+                    iconOnly
+                    icon="Download"
+                    disabled={busy !== null || !fileName}
+                    onPress={() => requestDownload(fileName)}
+                  />
+                  <Button
+                    label={
+                      busy === `delete-${artifactId}`
+                        ? "删除中…"
+                        : confirmingDelete
+                          ? "确认删除"
+                          : "删除"
+                    }
+                    theme={theme}
+                    compact
+                    tone="danger"
+                    iconOnly
+                    icon={confirmingDelete ? "AlertTriangle" : "Trash2"}
+                    disabled={busy !== null || artifactId === undefined}
+                    onPress={() => {
+                      if (artifactId !== undefined) void deleteDocument(artifactId);
+                    }}
+                  />
+                </Row>
+              );
               return (
                 <View
                   key={String(artifactId ?? name)}
                   style={{
                     borderTopWidth: 1,
                     borderTopColor: theme.colors.border,
-                    paddingTop: 9,
+                    paddingTop: 8,
+                    gap: 6,
                   }}
                 >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <Text
-                      numberOfLines={1}
-                      style={{
-                        color: theme.colors.foreground,
-                        fontSize: 12,
-                        flex: 1,
-                        minWidth: 0,
-                      }}
-                    >
-                      {name}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={{ ...textStyle(theme, 10, true), flexShrink: 1 }}
-                    >
-                      {meta}
-                    </Text>
-                    {fileName ? (
-                      <Button
-                        label={busy === "preview" ? t("加载中…") : t("预览")}
-                        theme={theme}
-                        compact
-                        iconOnly
-                        icon="Eye"
-                        disabled={busy !== null}
-                        onPress={() => requestPreview(fileName)}
-                      />
-                    ) : null}
-                    <Button
-                      label={busy === "download" ? "下载中…" : "下载"}
-                      theme={theme}
-                      compact
-                      iconOnly
-                      icon="Download"
-                      disabled={busy !== null || !fileName}
-                      onPress={() => requestDownload(fileName)}
-                    />
-                    <Button
-                      label={
-                        busy === `delete-${artifactId}`
-                          ? "删除中…"
-                          : confirmingDelete
-                            ? "确认删除"
-                            : "删除"
-                      }
-                      theme={theme}
-                      compact
-                      tone="danger"
-                      iconOnly
-                      icon={confirmingDelete ? "AlertTriangle" : "Trash2"}
-                      disabled={busy !== null || artifactId === undefined}
-                      onPress={() => {
-                        if (artifactId !== undefined) void deleteDocument(artifactId);
-                      }}
-                    />
-                  </View>
+                  {compact ? (
+                    <>
+                      <Text
+                        translate={false}
+                        numberOfLines={2}
+                        selectable
+                        style={{
+                          color: theme.colors.foreground,
+                          fontSize: 13,
+                          lineHeight: 18,
+                        }}
+                      >
+                        {name}
+                      </Text>
+                      <Row gap={6} wrap={false}>
+                        <Text
+                          translate={false}
+                          numberOfLines={1}
+                          style={{ ...textStyle(theme, 10, true), flex: 1, minWidth: 0 }}
+                        >
+                          {meta}
+                        </Text>
+                        {actions}
+                      </Row>
+                    </>
+                  ) : (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <Text
+                        translate={false}
+                        numberOfLines={2}
+                        selectable
+                        style={{
+                          color: theme.colors.foreground,
+                          fontSize: 13,
+                          flex: 1,
+                          minWidth: 0,
+                        }}
+                      >
+                        {name}
+                      </Text>
+                      <Text
+                        translate={false}
+                        numberOfLines={1}
+                        style={{ ...textStyle(theme, 10, true), flexShrink: 1 }}
+                      >
+                        {meta}
+                      </Text>
+                      {actions}
+                    </View>
+                  )}
                 </View>
               );
             })
@@ -384,7 +436,7 @@ export function WorkitemDocuments({
           theme={theme}
           maxWidth={860}
         >
-          <Card theme={theme}>
+          <Card theme={theme} style={{ padding: compact ? 12 : 14 }}>
             {previewState.truncated ? (
               <Text style={textStyle(theme, 11, true)}>
                 {t("预览内容过大，仅显示前 {{count}} 个字符。", {
@@ -417,7 +469,7 @@ export function WorkitemDocuments({
           }}
         >
           <Modal.Content>
-            <Card theme={theme}>
+            <Card theme={theme} style={{ padding: compact ? 12 : 14 }}>
               <Text style={textStyle(theme, 12)}>
                 {t(
                   "下载工单文档需要 AutoWonder CLI。插件会通过 `npx -y autowonder@版本号` 从 npm 下载并运行该 CLI；如果关闭或取消，不会安装任何软件。",

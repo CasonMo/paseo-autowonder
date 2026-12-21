@@ -17,6 +17,7 @@ export function DetailActions({
   tools,
   onAction,
   onChanged,
+  hideTitle = false,
 }: {
   data: Record<string, unknown>;
   resource: ResourceDef;
@@ -26,6 +27,7 @@ export function DetailActions({
   tools: ToolDescriptor[];
   onAction: (toolName: string, data: Record<string, unknown>) => void;
   onChanged: () => void;
+  hideTitle?: boolean;
 }) {
   const { t } = useI18n();
   const toast = useToast();
@@ -43,7 +45,9 @@ export function DetailActions({
 
   return (
     <View style={{ gap: 8 }}>
-      <Text style={textStyle(theme, 12, true)}>{t("操作")}</Text>
+      {hideTitle ? null : (
+        <Text style={textStyle(theme, 12, true)}>{t("操作")}</Text>
+      )}
       <Row gap={7}>
         {visibleActions.map((action) => (
           <Button

@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { View } from "react-native";
+import { View, type TextStyle } from "react-native";
 import type { ToolDescriptor } from "../../shared/contracts";
-import { Badge, Divider, KeyValueRows, MarkdownBlock, Row, textStyle } from "../components";
+import { Badge, Card, MarkdownBlock, Row, textStyle } from "../components";
 import { Text } from "../Text";
 import { WorkitemDocuments } from "../WorkitemDocuments";
 import { useI18n } from "../i18n";
@@ -13,81 +13,65 @@ import {
   displayStatus,
   formatDateTime,
   formatValue,
+  priorityLabel,
 } from "../lib";
 import type { ResourceDef } from "../resource/types";
 import { DetailActions } from "../resource/DetailActions";
+import { workitemAssigneeText } from "./model";
 import { WorkitemDelivery } from "./WorkitemDelivery";
 import { WorkitemDiscussion } from "./WorkitemDiscussion";
 
-function HealthSection({
-  data,
-  theme,
-  compact,
-}: {
-  data: Record<string, unknown>;
-  theme: PluginTheme;
-  compact: boolean;
-}) {
-  const { t } = useI18n();
-  return (
-    <View style={{ gap: 9 }}>
-      <Row gap={6}>
-        <Text style={textStyle(theme, 12, true)}>{t("健康与交付")}</Text>
-        <Badge
-          label={displayStatus(asString(data.health)) || "—"}
-          theme={theme}
-          tone={asString(data.health) === "OK" ? "success" : "warning"}
-        />
-        {data.watched === true ? (
-          <Badge label={t("已关注")} theme={theme} tone="accent" />
-        ) : null}
-        {data.pendingDecision === true ? (
-          <Badge label={t("待决策")} theme={theme} tone="warning" />
-        ) : null}
-      </Row>
-      <KeyValueRows
-        columns={compact ? 1 : 2}
-        theme={theme}
-        entries={[
-          { label: "健康原因", value: asString(data.healthReason) || undefined },
-          { label: "停滞分钟", value: data.healthStalledMinutes },
-          { label: "流转警告", value: asString(data.transitionWarning) || undefined },
-          { label: "警告码", value: asString(data.transitionWarningCode) || undefined },
-          { label: "计划阶段", value: asString(data.scheduledPhase) || undefined },
-          {
-            label: "计划开始",
-            value: asString(data.scheduledStartAt)
-              ? formatDateTime(data.scheduledStartAt)
-              : undefined,
-          },
-          {
-            label: "实际触发",
-            value: asString(data.scheduledStartTriggeredAt)
-              ? formatDateTime(data.scheduledStartTriggeredAt)
-              : undefined,
-          },
-          {
-            label: "标签",
-            value: asArray(data.tags).map(asString).filter(Boolean).join(", ") || undefined,
-          },
-          { label: "来源", value: asString(data.sourceUrl) || undefined },
-          {
-            label: "最近评论",
-            value: asString(data.myLastCommentAt)
-              ? formatDateTime(data.myLastCommentAt)
-              : undefined,
-          },
-          {
-            label: "外部协作",
-            value:
-              data.externalCollaboration === undefined
-                ? undefined
-                : formatValue(data.externalCollaboration),
-          },
-        ]}
-      />
-    </View>
-  );
+const SUMMARY_EXCLUDED_FIELDS = new Set(["health", "statusName", "statusCategory"]);
+const SUMMARY_DATE_FIELDS = new Set(["gmtCreate", "gmtModified"]);
+
+interface SummaryEntry {
+  label: string;
+  display: string;
+}
+
+function sectionTitleStyle(theme: PluginTheme): TextStyle {
+  return {
+    color: theme.colors.foreground,
+    fontSize: 14,
+    fontWeight: "600",
+    lineHeight: 20,
+  };
+}
+
+function hasMeaningfulValue(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  if (typeof value === "string") return value.trim() !== "";
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+}
+
+function tagsText(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    const tags = value.map(asString).filter(Boolean);
+    return tags.length > 0 ? tags.join(", ") : undefined;
+  }
+  const text = asString(value).trim();
+  return text || undefined;
+}
+
+function formattedDate(value: unknown): string | undefined {
+  return hasMeaningfulValue(value) ? formatDateTime(value) : undefined;
+}
+
+function rawText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return formatValue(value);
+}
+
+function enumText(value: unknown, t: (text: string) => string): string {
+  const text = asString(value);
+  return text ? t(displayStatus(text)) : "";
+}
+
+function localizedValue(value: unknown, t: (text: string) => string): string {
+  if (typeof value === "string") return value;
+  return t(formatValue(value));
 }
 
 export function WorkitemDetail({
@@ -113,104 +97,168 @@ export function WorkitemDetail({
   const workitemId = asNumber(data.id);
   const content = resource.contentField ? asString(data[resource.contentField]) : "";
   const hasContent = content.trim().length > 0;
-  const summaryEntries = (resource.summaryFields ?? []).map((field) => ({
-    label: FIELD_LABELS[field] ?? field,
-    value: data[field],
-  }));
-  const hasSummary = summaryEntries.some(
-    ({ value }) => value !== null && value !== undefined && value !== "",
-  );
+  const health = asString(data.health);
   const sectionKey =
     workitemId === undefined ? "missing" : `${workspaceId}:${workitemId}`;
+  const summaryColumns = compact ? 2 : 3;
+  const longValueThreshold = compact ? 36 : 64;
+  const summaryEntries: SummaryEntry[] = [];
+  const seenSummaryLabels = new Set<string>();
 
-  function unavailableSection(title: string) {
+  function addSummaryEntry(label: string, display: string | undefined) {
+    if (!display || !display.trim() || seenSummaryLabels.has(label)) return;
+    seenSummaryLabels.add(label);
+    summaryEntries.push({ label, display });
+  }
+
+  for (const field of resource.summaryFields ?? []) {
+    if (SUMMARY_EXCLUDED_FIELDS.has(field)) continue;
+    const label = FIELD_LABELS[field] ?? field;
+    const raw = data[field];
+    if (field === "assigneeLabel") {
+      const hasAssignee =
+        hasMeaningfulValue(data.assigneeLabel) ||
+        hasMeaningfulValue(data.assigneeDisplayName) ||
+        hasMeaningfulValue(data.assigneeName);
+      addSummaryEntry(
+        label,
+        hasAssignee ? workitemAssigneeText(data, t("未指派")) : undefined,
+      );
+      continue;
+    }
+    if (!hasMeaningfulValue(raw)) continue;
+    if (field === "workType" || field === "executionStatus") {
+      addSummaryEntry(label, enumText(raw, t));
+    } else if (field === "priority") {
+      addSummaryEntry(label, t(priorityLabel(raw)));
+    } else if (SUMMARY_DATE_FIELDS.has(field)) {
+      addSummaryEntry(label, formatDateTime(raw));
+    } else {
+      addSummaryEntry(label, rawText(raw));
+    }
+  }
+  addSummaryEntry("健康原因", asString(data.healthReason) || undefined);
+  addSummaryEntry(
+    "停滞分钟",
+    hasMeaningfulValue(data.healthStalledMinutes)
+      ? rawText(data.healthStalledMinutes)
+      : undefined,
+  );
+  addSummaryEntry("流转警告", asString(data.transitionWarning) || undefined);
+  addSummaryEntry("警告码", asString(data.transitionWarningCode) || undefined);
+  addSummaryEntry("计划阶段", enumText(data.scheduledPhase, t) || undefined);
+  addSummaryEntry("计划开始", formattedDate(data.scheduledStartAt));
+  addSummaryEntry("实际触发", formattedDate(data.scheduledStartTriggeredAt));
+  addSummaryEntry("标签", tagsText(data.tags));
+  addSummaryEntry("来源", asString(data.sourceUrl) || undefined);
+  addSummaryEntry("最近评论", formattedDate(data.myLastCommentAt));
+  addSummaryEntry(
+    "外部协作",
+    data.externalCollaboration === null || data.externalCollaboration === undefined
+      ? undefined
+      : localizedValue(data.externalCollaboration, t),
+  );
+
+  function renderSummaryEntry(entry: SummaryEntry) {
+    const isLong =
+      entry.display.length > longValueThreshold || entry.display.includes("\n");
     return (
-      <View style={{ gap: 8 }}>
-        <Text style={textStyle(theme, 12, true)}>{title}</Text>
-        <Text style={textStyle(theme, 11, true)}>
-          {t("缺少工单 ID，相关内容不可用。")}
+      <View
+        key={entry.label}
+        style={{
+          width: isLong ? "100%" : `${100 / summaryColumns - 1.5}%`,
+          minWidth: isLong ? undefined : compact ? 110 : 150,
+          gap: 2,
+        }}
+      >
+        <Text
+          translate={false}
+          style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}
+        >
+          {t(entry.label)}
+        </Text>
+        <Text
+          selectable
+          translate={false}
+          style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 18 }}
+        >
+          {entry.display}
         </Text>
       </View>
     );
   }
 
+  function unavailableSection() {
+    return (
+      <Text style={textStyle(theme, 12, true)}>
+        {t("缺少工单 ID，相关内容不可用。")}
+      </Text>
+    );
+  }
+
+  const hasActions =
+    (resource.actions?.length ?? 0) > 0 || resource.ActionsExtra !== undefined;
+
   return (
-    <View style={{ gap: 12 }}>
-      {workitemId !== undefined ? (
-        <DetailActions
-          key={`actions-${sectionKey}`}
-          data={data}
-          resource={resource}
-          workspaceId={workspaceId}
-          theme={theme}
-          compact={compact}
-          tools={tools}
-          onAction={onAction}
-          onChanged={onChanged}
-        />
-      ) : (
-        unavailableSection(t("操作"))
-      )}
+    <View style={{ gap: 14 }}>
+      {workitemId === undefined || hasActions ? (
+        <Card theme={theme} style={{ padding: compact ? 12 : 14 }}>
+          <Text style={sectionTitleStyle(theme)}>{t("操作")}</Text>
+          {workitemId !== undefined ? (
+            <DetailActions
+              hideTitle
+              key={`actions-${sectionKey}`}
+              data={data}
+              resource={resource}
+              workspaceId={workspaceId}
+              theme={theme}
+              compact={compact}
+              tools={tools}
+              onAction={onAction}
+              onChanged={onChanged}
+            />
+          ) : (
+            unavailableSection()
+          )}
+        </Card>
+      ) : null}
 
-      <Divider theme={theme} />
-      <HealthSection data={data} theme={theme} compact={compact} />
-
-      <Divider theme={theme} />
-      <View style={{ gap: 8 }}>
-        <Text style={textStyle(theme, 12, true)}>{t("摘要")}</Text>
-        {hasSummary ? (
-          <KeyValueRows
-            columns={compact ? 1 : 2}
-            theme={theme}
-            entries={summaryEntries}
-          />
+      <Card theme={theme} style={{ padding: compact ? 12 : 14, gap: 8 }}>
+        <Row gap={6} wrap>
+          <Text style={sectionTitleStyle(theme)}>{t("摘要")}</Text>
+          {health ? (
+            <Badge
+              label={displayStatus(health)}
+              theme={theme}
+              tone={health.toUpperCase() === "OK" ? "success" : "warning"}
+            />
+          ) : null}
+          {data.watched === true ? (
+            <Badge label={t("已关注")} theme={theme} tone="accent" />
+          ) : null}
+          {data.pendingDecision === true ? (
+            <Badge label={t("待决策")} theme={theme} tone="warning" />
+          ) : null}
+        </Row>
+        {summaryEntries.length > 0 ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {summaryEntries.map(renderSummaryEntry)}
+          </View>
         ) : (
-          <Text style={textStyle(theme, 11, true)}>{t("暂无摘要。")}</Text>
+          <Text style={textStyle(theme, 12, true)}>{t("暂无摘要。")}</Text>
         )}
-      </View>
+      </Card>
 
-      <Divider theme={theme} />
-      <View style={{ gap: 8 }}>
-        <Text style={textStyle(theme, 12, true)}>{t("正文")}</Text>
-        {hasContent ? (
-          <MarkdownBlock text={content} theme={theme} />
-        ) : (
-          <Text style={textStyle(theme, 11, true)}>{t("暂无正文。")}</Text>
-        )}
-      </View>
-
-      <Divider theme={theme} />
-      {workitemId !== undefined ? (
-        <WorkitemDiscussion
-          key={`discussion-${sectionKey}`}
-          data={data}
-          workspaceId={workspaceId}
-          theme={theme}
-          compact={compact}
-          onChanged={onChanged}
-        />
-      ) : (
-        unavailableSection(t("讨论"))
-      )}
-
-      <Divider theme={theme} />
-      {workitemId !== undefined ? (
-        <WorkitemDelivery
-          key={`delivery-${sectionKey}`}
-          data={data}
-          workspaceId={workspaceId}
-          theme={theme}
-          compact={compact}
-          onChanged={onChanged}
-        />
-      ) : (
-        unavailableSection(t("交付"))
-      )}
-
-      <Divider theme={theme} />
-      {workitemId !== undefined ? (
+      <Card theme={theme} style={{ padding: compact ? 12 : 14, gap: 12 }}>
         <View style={{ gap: 8 }}>
-          <Text style={textStyle(theme, 12, true)}>{t("文档")}</Text>
+          <Text style={sectionTitleStyle(theme)}>{t("正文")}</Text>
+          {hasContent ? (
+            <MarkdownBlock text={content} theme={theme} />
+          ) : (
+            <Text style={textStyle(theme, 12, true)}>{t("暂无正文。")}</Text>
+          )}
+        </View>
+        {workitemId !== undefined ? (
           <WorkitemDocuments
             key={`documents-${sectionKey}`}
             workspaceId={workspaceId}
@@ -219,10 +267,49 @@ export function WorkitemDetail({
             compact={compact}
             onChanged={onChanged}
           />
-        </View>
-      ) : (
-        unavailableSection(t("文档"))
-      )}
+        ) : (
+          <View style={{ gap: 8 }}>
+            <Text style={sectionTitleStyle(theme)}>{t("文档")}</Text>
+            {unavailableSection()}
+          </View>
+        )}
+      </Card>
+
+      <Card theme={theme} style={{ padding: compact ? 12 : 14 }}>
+        {workitemId !== undefined ? (
+          <WorkitemDiscussion
+            key={`discussion-${sectionKey}`}
+            data={data}
+            workspaceId={workspaceId}
+            theme={theme}
+            compact={compact}
+            onChanged={onChanged}
+          />
+        ) : (
+          <View style={{ gap: 8 }}>
+            <Text style={sectionTitleStyle(theme)}>{t("讨论")}</Text>
+            {unavailableSection()}
+          </View>
+        )}
+      </Card>
+
+      <Card theme={theme} style={{ padding: compact ? 12 : 14 }}>
+        {workitemId !== undefined ? (
+          <WorkitemDelivery
+            key={`delivery-${sectionKey}`}
+            data={data}
+            workspaceId={workspaceId}
+            theme={theme}
+            compact={compact}
+            onChanged={onChanged}
+          />
+        ) : (
+          <View style={{ gap: 8 }}>
+            <Text style={sectionTitleStyle(theme)}>{t("交付")}</Text>
+            {unavailableSection()}
+          </View>
+        )}
+      </Card>
     </View>
   );
 }

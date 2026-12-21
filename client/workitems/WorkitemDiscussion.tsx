@@ -7,7 +7,7 @@ import { Pressable, View } from "react-native";
 import { Text } from "../Text";
 import { useI18n } from "../i18n";
 import { callToolRpc } from "../../shared/contracts";
-import { Button, ErrorBox, Loading, MarkdownBlock, textStyle } from "../components";
+import { Button, Loading, MarkdownBlock, textStyle } from "../components";
 import { awKey, optionsKey } from "../query";
 import { useAwScope } from "../scope";
 import {
@@ -165,9 +165,18 @@ export function WorkitemDiscussion({
   if (workitemId === undefined) return null;
 
   return (
-    <View style={{ gap: 12 }}>
+    <View style={{ gap: 10 }}>
       <View style={{ gap: 8 }}>
-        <Text style={textStyle(theme, 12, true)}>{t("讨论")}</Text>
+        <Text
+          style={{
+            color: theme.colors.foreground,
+            fontSize: 14,
+            fontWeight: "600",
+            lineHeight: 20,
+          }}
+        >
+          {t("讨论")}
+        </Text>
         <TextInput
           ref={commentInputRef}
           value={comment}
@@ -194,7 +203,7 @@ export function WorkitemDiscussion({
               borderWidth: 1,
               borderColor: theme.colors.border,
               borderRadius: 8,
-              backgroundColor: theme.colors.surface1,
+              backgroundColor: theme.colors.surface2,
               padding: 5,
               gap: 2,
             }}
@@ -273,16 +282,22 @@ export function WorkitemDiscussion({
 
       {commentsQuery.isLoading ? <Loading theme={theme} label={t("读取评论…")} /> : null}
       {commentsQuery.error ? (
-        <ErrorBox
-          error={commentsQuery.error}
-          theme={theme}
-          onRetry={() => void commentsQuery.refetch()}
-        />
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+            {errorMessage(commentsQuery.error)}
+          </Text>
+          <Button
+            label="重试"
+            theme={theme}
+            compact
+            onPress={() => void commentsQuery.refetch()}
+          />
+        </View>
       ) : null}
       {!commentsQuery.isLoading && !commentsQuery.error && comments.length === 0 ? (
         <Text style={textStyle(theme, 11, true)}>{t("暂无评论。")}</Text>
       ) : null}
-      {comments.map((entry, index) => {
+      {comments.map((entry) => {
         const authorType = asString(entry.authorType);
         const authorRef = asNumber(entry.authorRef);
         const name = authorType === "AGENT" ? agentNames.get(authorRef ?? -1) : undefined;
@@ -298,7 +313,7 @@ export function WorkitemDiscussion({
             style={{
               borderWidth: 1,
               borderColor: theme.colors.border,
-              backgroundColor: index % 2 === 0 ? theme.colors.surface1 : theme.colors.surface0,
+              backgroundColor: theme.colors.surface0,
               borderRadius: 8,
               padding: 10,
               gap: 7,
