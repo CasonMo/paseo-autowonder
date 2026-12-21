@@ -30,7 +30,12 @@ import {
 } from "./lib";
 import { awKey } from "./query";
 import { useAwScope } from "./scope";
-import { resolveRunVersion, runTransitionAvailable } from "./scheduled-tasks/model";
+import {
+  isRunCancelConfirmed,
+  resolveRunVersion,
+  runTransitionAvailable,
+  type RunCancelConfirmation,
+} from "./scheduled-tasks/model";
 
 function formatSize(value: unknown): string {
   const bytes = asNumber(value);
@@ -55,16 +60,16 @@ export function ScheduledTaskDetailExtra({
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirmCancelRun, setConfirmCancelRun] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState<RunCancelConfirmation | null>(null);
 
   useEffect(() => {
     setSelectedRunId(null);
     setComment("");
-    setConfirmCancelRun(false);
+    setConfirmCancel(null);
   }, [taskId]);
 
   useEffect(() => {
-    setConfirmCancelRun(false);
+    setConfirmCancel(null);
   }, [selectedRunId]);
 
   const embeddedRuns = useMemo(
@@ -123,16 +128,29 @@ export function ScheduledTaskDetailExtra({
   const comments = asArray(run.comments).map(asRecord);
   const derivedWorkitems = asArray(run.derivedWorkitems).map(asRecord);
   const runStatus = asString(run.status);
+  const runFetching = runQuery.isLoading || runQuery.isFetching;
+  const cancelConfirmed = isRunCancelConfirmed(confirmCancel, selectedRunId, runVersion);
 
-  async function transition(action: string) {
+  async function transition(action: "pause-run" | "resume-run" | "cancel-run") {
     if (taskId === undefined || selectedRunId === null || runVersion === undefined) return;
-    if (busy !== null) return;
-    if (action === "cancel-run" && !confirmCancelRun) {
-      setConfirmCancelRun(true);
+    if (
+      !runTransitionAvailable({
+        status: runStatus,
+        action,
+        version: runVersion,
+        loading: runFetching,
+        failed: runQuery.isError,
+        busy: busy !== null,
+      })
+    ) {
+      return;
+    }
+    if (action === "cancel-run" && !cancelConfirmed) {
+      setConfirmCancel({ runId: selectedRunId, version: runVersion });
       toast.show(t("再点一次确认"), { variant: "warning" });
       return;
     }
-    if (action !== "cancel-run") setConfirmCancelRun(false);
+    setConfirmCancel(null);
     setBusy(action);
     try {
       const response = await call({
@@ -150,9 +168,12 @@ export function ScheduledTaskDetailExtra({
         return;
       }
       toast.show(t("操作已提交"), { variant: "success" });
-      setConfirmCancelRun(false);
-      void runQuery.refetch();
       onChanged();
+      try {
+        await runQuery.refetch();
+      } catch {
+        // The run detail error state disables actions and exposes a retry button.
+      }
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -162,7 +183,8 @@ export function ScheduledTaskDetailExtra({
 
   async function addComment() {
     const text = comment.trim();
-    if (!text || selectedRunId === null) return;
+    if (!text || selectedRunId === null || busy !== null) return;
+    if (runFetching || runQuery.isError) return;
     setBusy("comment");
     try {
       const response = await call({
@@ -175,7 +197,11 @@ export function ScheduledTaskDetailExtra({
       }
       toast.show(t("评论已发送"), { variant: "success" });
       setComment("");
-      void runQuery.refetch();
+      try {
+        await runQuery.refetch();
+      } catch {
+        // The run detail error state exposes a retry action.
+      }
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -306,7 +332,8 @@ export function ScheduledTaskDetailExtra({
                   status: runStatus,
                   action: "pause-run",
                   version: runVersion,
-                  loading: runQuery.isLoading,
+                  loading: runFetching,
+                  failed: runQuery.isError,
                   busy: busy !== null,
                 })
               }
@@ -322,7 +349,8 @@ export function ScheduledTaskDetailExtra({
                   status: runStatus,
                   action: "resume-run",
                   version: runVersion,
-                  loading: runQuery.isLoading,
+                  loading: runFetching,
+                  failed: runQuery.isError,
                   busy: busy !== null,
                 })
               }
@@ -332,7 +360,7 @@ export function ScheduledTaskDetailExtra({
               label={
                 busy === "cancel-run"
                   ? "取消中…"
-                  : confirmCancelRun
+                  : cancelConfirmed
                     ? "再点确认"
                     : "取消运行"
               }
@@ -345,7 +373,8 @@ export function ScheduledTaskDetailExtra({
                   status: runStatus,
                   action: "cancel-run",
                   version: runVersion,
-                  loading: runQuery.isLoading,
+                  loading: runFetching,
+                  failed: runQuery.isError,
                   busy: busy !== null,
                 })
               }
@@ -356,7 +385,7 @@ export function ScheduledTaskDetailExtra({
               theme={theme}
               compact
               icon="RefreshCw"
-              disabled={runQuery.isFetching}
+              disabled={runQuery.isFetching || busy !== null}
               onPress={() => void runQuery.refetch()}
             />
           </Row>
@@ -375,6 +404,7 @@ export function ScheduledTaskDetailExtra({
                 label="重试"
                 theme={theme}
                 compact
+                disabled={runQuery.isFetching || busy !== null}
                 onPress={() => void runQuery.refetch()}
               />
             </View>
@@ -506,7 +536,9 @@ export function ScheduledTaskDetailExtra({
                   theme={theme}
                   compact
                   icon="Send"
-                  disabled={busy !== null || comment.trim() === ""}
+                  disabled={
+                    busy !== null || comment.trim() === "" || runFetching || runQuery.isError
+                  }
                   onPress={() => void addComment()}
                 />
               </Row>

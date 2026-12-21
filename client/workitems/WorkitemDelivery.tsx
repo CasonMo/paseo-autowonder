@@ -9,6 +9,7 @@ import { Text } from "../Text";
 import { useI18n } from "../i18n";
 import { callToolRpc } from "../../shared/contracts";
 import { Badge, Button, Divider, Loading, Row, textStyle } from "../components";
+import { canPauseDispatch } from "../executions/model";
 import { awKey, optionsKey } from "../query";
 import { useAwScope } from "../scope";
 import {
@@ -300,7 +301,7 @@ export function WorkitemDelivery({
               ? executions.map((execution, index) => {
                   const dispatchId = asNumber(execution.dispatchId);
                   const status = asString(execution.status);
-                  const active = ["DISPATCHED", "ACKED", "RUNNING"].includes(status);
+                  const pausable = canPauseDispatch(status);
                   const rowKey = dispatchId ?? -index - 1;
                   const cancelKey = `cancel-${dispatchId ?? index}`;
                   const expanded = expandedExecution === rowKey;
@@ -390,7 +391,7 @@ export function WorkitemDelivery({
                             </Text>
                           ) : null}
                           <Row gap={6}>
-                            {active && dispatchId !== undefined ? (
+                            {pausable && dispatchId !== undefined ? (
                               <Button
                                 label={busy === `pause-${dispatchId}` ? "暂停中…" : "暂停"}
                                 theme={theme}
@@ -410,7 +411,7 @@ export function WorkitemDelivery({
                                 onPress={() => void deliveryAction("retry", dispatchId)}
                               />
                             ) : null}
-                            {active && dispatchId !== undefined ? (
+                            {pausable && dispatchId !== undefined ? (
                               <Button
                                 label={confirmKey === cancelKey ? "再点确认" : "取消"}
                                 theme={theme}

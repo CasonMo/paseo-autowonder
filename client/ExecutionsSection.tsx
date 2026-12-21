@@ -39,9 +39,11 @@ import {
   EXECUTION_PAGE_SIZE,
   EXECUTION_RANGES,
   EXECUTION_STATUS_FILTERS,
+  canPauseDispatch,
   computeExecutionWindow,
   filterExecutions,
   isActiveExecution,
+  summarizeExecutions,
   type ExecutionStatusFilter,
 } from "./executions/model";
 
@@ -184,37 +186,7 @@ export function ExecutionsSection({
   });
 
   const items = query.data?.items ?? [];
-  const summary = useMemo(() => {
-    const counts = {
-      total: items.length,
-      active: 0,
-      longRunning: 0,
-      failed: 0,
-      paused: 0,
-      succeeded: 0,
-      canceled: 0,
-    };
-    const now = Date.now();
-    for (const item of items) {
-      const status = asString(item.status).toUpperCase();
-      if (isActiveExecution(status)) {
-        counts.active += 1;
-        const createdAt = Date.parse(asString(item.createdAt));
-        if (Number.isFinite(createdAt) && now - createdAt > EXECUTION_LONG_RUNNING_MS) {
-          counts.longRunning += 1;
-        }
-      } else if (status === "FAILED") {
-        counts.failed += 1;
-      } else if (status === "PAUSED") {
-        counts.paused += 1;
-      } else if (status === "SUCCEEDED") {
-        counts.succeeded += 1;
-      } else if (status === "CANCELED") {
-        counts.canceled += 1;
-      }
-    }
-    return counts;
-  }, [items]);
+  const summary = useMemo(() => summarizeExecutions(items), [items]);
 
   const filtered = useMemo(
     () =>
@@ -424,7 +396,7 @@ export function ExecutionsSection({
             const rowKey = String(dispatchId ?? `${workitemId}-${asString(item.createdAt)}`);
             const rowExpanded = expandedRow === rowKey;
             const canPause =
-              active &&
+              canPauseDispatch(status) &&
               dispatchId !== undefined &&
               workitemId !== undefined &&
               toolMap.has("autowonder.pause_dispatch");

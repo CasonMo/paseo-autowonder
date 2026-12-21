@@ -20,10 +20,32 @@ export function runTransitionAvailable(input: {
   action: "pause-run" | "resume-run" | "cancel-run";
   version: number | undefined;
   loading: boolean;
+  failed?: boolean;
   busy: boolean;
 }): boolean {
-  if (input.loading || input.busy || input.version === undefined) return false;
+  if (input.loading || input.failed === true || input.busy || input.version === undefined) {
+    return false;
+  }
   if (input.action === "pause-run") return input.status === "RUNNING";
   if (input.action === "resume-run") return input.status === "PAUSED";
   return input.status === "RUNNING" || input.status === "PAUSED";
+}
+
+export interface RunCancelConfirmation {
+  runId: number;
+  version: number;
+}
+
+export function isRunCancelConfirmed(
+  confirmation: RunCancelConfirmation | null,
+  runId: number | null,
+  version: number | undefined,
+): boolean {
+  return (
+    confirmation !== null &&
+    runId !== null &&
+    version !== undefined &&
+    confirmation.runId === runId &&
+    confirmation.version === version
+  );
 }

@@ -432,7 +432,8 @@ export function initialFormState(
   const fields: Record<string, string> = {};
   const booleans: Record<string, boolean | undefined> = {};
   for (const [key, property] of Object.entries(schema.properties ?? {})) {
-    const value = presetForTool[key] ?? property.default;
+    const hasPreset = Object.prototype.hasOwnProperty.call(presetForTool, key);
+    const value = hasPreset ? presetForTool[key] : property.default;
     const type = normalizedType(property);
     if (type === "boolean") {
       booleans[key] = typeof value === "boolean" ? value : undefined;

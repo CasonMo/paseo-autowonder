@@ -16,7 +16,11 @@ export const ACTIVE_EXECUTION_STATUSES = new Set([
   "PENDING",
   "IN_PROGRESS",
   "QUEUED",
+  "DISPATCHED",
+  "ACKED",
+  "PACKAGING",
 ]);
+export const PAUSABLE_DISPATCH_STATUSES = new Set(["DISPATCHED", "ACKED", "RUNNING"]);
 
 export type ExecutionStatusFilter =
   | "all"
@@ -56,6 +60,70 @@ export function isActiveExecution(status: string): boolean {
   return ACTIVE_EXECUTION_STATUSES.has(status.toUpperCase());
 }
 
+export function isFailedExecution(status: string): boolean {
+  const normalized = status.toUpperCase();
+  return normalized === "FAILED" || normalized === "ERROR";
+}
+
+export function isCanceledExecution(status: string): boolean {
+  const normalized = status.toUpperCase();
+  return normalized === "CANCELED" || normalized === "CANCELLED";
+}
+
+export function canPauseDispatch(status: string): boolean {
+  return PAUSABLE_DISPATCH_STATUSES.has(status.toUpperCase());
+}
+
+export function isLongRunningExecution(
+  item: Record<string, unknown>,
+  nowMs = Date.now(),
+): boolean {
+  if (!isActiveExecution(String(item.status ?? ""))) return false;
+  const createdAt = Date.parse(String(item.createdAt ?? ""));
+  return Number.isFinite(createdAt) && nowMs - createdAt > EXECUTION_LONG_RUNNING_MS;
+}
+
+export interface ExecutionSummary {
+  total: number;
+  active: number;
+  longRunning: number;
+  failed: number;
+  paused: number;
+  succeeded: number;
+  canceled: number;
+}
+
+export function summarizeExecutions(
+  items: Record<string, unknown>[],
+  nowMs = Date.now(),
+): ExecutionSummary {
+  const summary: ExecutionSummary = {
+    total: items.length,
+    active: 0,
+    longRunning: 0,
+    failed: 0,
+    paused: 0,
+    succeeded: 0,
+    canceled: 0,
+  };
+  for (const item of items) {
+    const status = String(item.status ?? "").toUpperCase();
+    if (isActiveExecution(status)) {
+      summary.active += 1;
+      if (isLongRunningExecution(item, nowMs)) summary.longRunning += 1;
+    } else if (isFailedExecution(status)) {
+      summary.failed += 1;
+    } else if (status === "PAUSED") {
+      summary.paused += 1;
+    } else if (status === "SUCCEEDED") {
+      summary.succeeded += 1;
+    } else if (isCanceledExecution(status)) {
+      summary.canceled += 1;
+    }
+  }
+  return summary;
+}
+
 export function filterExecutions(
   items: Record<string, unknown>[],
   statusFilter: ExecutionStatusFilter,
@@ -68,19 +136,12 @@ export function filterExecutions(
     const status = String(item.status ?? "").toUpperCase();
     if (statusFilter === "active" && !isActiveExecution(status)) return false;
     if (statusFilter === "long_running") {
-      if (!isActiveExecution(status)) return false;
-      const createdAt = Date.parse(String(item.createdAt ?? ""));
-      if (
-        !Number.isFinite(createdAt) ||
-        nowMs - createdAt <= EXECUTION_LONG_RUNNING_MS
-      ) {
-        return false;
-      }
+      if (!isLongRunningExecution(item, nowMs)) return false;
     }
-    if (statusFilter === "failed" && status !== "FAILED") return false;
+    if (statusFilter === "failed" && !isFailedExecution(status)) return false;
     if (statusFilter === "paused" && status !== "PAUSED") return false;
     if (statusFilter === "succeeded" && status !== "SUCCEEDED") return false;
-    if (statusFilter === "canceled" && status !== "CANCELED") return false;
+    if (statusFilter === "canceled" && !isCanceledExecution(status)) return false;
     if (!search) return true;
     const rawAgentId = item.agentId;
     const agentId =

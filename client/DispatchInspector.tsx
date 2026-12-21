@@ -1,7 +1,7 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { Text } from "./Text";
 import { useI18n } from "./i18n";
@@ -152,6 +152,7 @@ export function DispatchInspectorModal({
   const [diagnosticTotal, setDiagnosticTotal] = useState(0);
   const [diagnosticLoading, setDiagnosticLoading] = useState(false);
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
+  const diagnosticRequestRef = useRef(0);
 
   const activitiesQuery = useQuery({
     queryKey: awKey(scope, workspaceId, "dispatch-activities", dispatchId),
@@ -268,6 +269,7 @@ export function DispatchInspectorModal({
   ) {
     const artifactId = asNumber(item.id);
     if (artifactId === undefined) return;
+    const requestToken = ++diagnosticRequestRef.current;
     if (!append) {
       setDiagnosticText("");
       setDiagnosticNextOffset(null);
@@ -287,6 +289,7 @@ export function DispatchInspectorModal({
           limit: 16000,
         },
       });
+      if (requestToken !== diagnosticRequestRef.current) return;
       if (response.isError) {
         throw new Error(response.contentText ?? "诊断内容加载失败");
       }
@@ -299,17 +302,22 @@ export function DispatchInspectorModal({
       );
       setDiagnosticTotal(asNumber(record.totalChars) ?? 0);
     } catch (error) {
+      if (requestToken !== diagnosticRequestRef.current) return;
       setDiagnosticError(errorMessage(error));
     } finally {
-      setDiagnosticLoading(false);
+      if (requestToken === diagnosticRequestRef.current) {
+        setDiagnosticLoading(false);
+      }
     }
   }
 
   function backToDiagnostics() {
+    diagnosticRequestRef.current += 1;
     setSelectedDiagnostic(null);
     setDiagnosticText("");
     setDiagnosticNextOffset(null);
     setDiagnosticTotal(0);
+    setDiagnosticLoading(false);
     setDiagnosticError(null);
   }
 

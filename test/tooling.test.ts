@@ -210,6 +210,68 @@ test("initial form state applies preset and defaults without leaking unknown pre
   assert.deepEqual(initial.rawBackup.extra, {});
 });
 
+test("initial form state treats explicit null presets as values and keeps numeric prefills", () => {
+  const nullableSchema: JsonSchema = {
+    type: "object",
+    properties: {
+      enabled: { type: ["boolean", "null"], default: true },
+      count: { type: ["integer", "null"], default: 5 },
+      ratio: { type: ["number", "null"] },
+    },
+  };
+  const tool: ToolDescriptor = {
+    name: "autowonder.nullable_demo",
+    description: "",
+    inputSchema: { ...nullableSchema },
+  };
+
+  const explicitNull = initialFormState(tool, {
+    enabled: null,
+    count: null,
+    ratio: null,
+  });
+  assert.equal(explicitNull.booleans.enabled, undefined);
+  assert.equal(explicitNull.fields.count, "");
+  assert.equal(explicitNull.fields.ratio, "");
+  const submittedNull = buildToolArguments({
+    schema: nullableSchema,
+    fields: explicitNull.fields,
+    booleans: explicitNull.booleans,
+    rawMode: false,
+    rawText: explicitNull.rawText,
+    original: explicitNull.rawBackup,
+  });
+  assert.equal(submittedNull.ok, true);
+  if (submittedNull.ok) {
+    assert.equal(submittedNull.args.enabled, null);
+    assert.equal(submittedNull.args.count, null);
+    assert.equal(submittedNull.args.ratio, null);
+  }
+
+  const defaults = initialFormState(tool, {});
+  assert.equal(defaults.booleans.enabled, true);
+  assert.equal(defaults.fields.count, "5");
+
+  const prefilled = initialFormState(tool, { count: 0, ratio: 1.25 });
+  assert.equal(prefilled.booleans.enabled, true);
+  assert.equal(prefilled.fields.count, "0");
+  assert.equal(prefilled.fields.ratio, "1.25");
+  const submittedPrefill = buildToolArguments({
+    schema: nullableSchema,
+    fields: prefilled.fields,
+    booleans: prefilled.booleans,
+    rawMode: false,
+    rawText: prefilled.rawText,
+    original: prefilled.rawBackup,
+  });
+  assert.equal(submittedPrefill.ok, true);
+  if (submittedPrefill.ok) {
+    assert.equal(submittedPrefill.args.enabled, true);
+    assert.equal(submittedPrefill.args.count, 0);
+    assert.equal(submittedPrefill.args.ratio, 1.25);
+  }
+});
+
 test("sensitive tool results and environment variables are masked", () => {
   const masked = maskValue({ token: "secret", nested: { password: "p", apiKey: "k" } });
   assert.deepEqual(masked, {

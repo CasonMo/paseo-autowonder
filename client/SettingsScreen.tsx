@@ -126,11 +126,18 @@ export function SettingsPanel({
   const [pollError, setPollError] = useState<string | null>(null);
   const [syncedRevision, setSyncedRevision] = useState<string | null>(null);
   const testSequenceRef = useRef(0);
+  const urlRef = useRef("");
+  urlRef.current = url;
 
   const ready = settings.status === "ready" ? settings : null;
 
   useEffect(() => {
     if (!ready || ready.revision === syncedRevision) return;
+    if (ready.values.mcpUrl.trim() !== urlRef.current.trim()) {
+      testSequenceRef.current += 1;
+      setTesting(false);
+      setTestState(null);
+    }
     setUrl(ready.values.mcpUrl);
     setWebBaseUrl(ready.values.webBaseUrl);
     setPollSeconds(String(ready.values.pollIntervalSeconds));
@@ -228,6 +235,12 @@ export function SettingsPanel({
     } finally {
       if (sequence === testSequenceRef.current) setTesting(false);
     }
+  }
+
+  function invalidatePing() {
+    testSequenceRef.current += 1;
+    setTesting(false);
+    setTestState(null);
   }
 
   async function save() {
@@ -334,7 +347,7 @@ export function SettingsPanel({
               onChangeText={(value) => {
                 setUrl(value);
                 setLocalError(null);
-                setTestState(null);
+                invalidatePing();
               }}
               placeholder="https://your-autowonder-host/api/mcp/.../"
               theme={theme}
