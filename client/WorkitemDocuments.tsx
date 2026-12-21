@@ -224,17 +224,17 @@ export function WorkitemDocuments({
 
   return (
     <>
-      <Card theme={theme}>
+      <View style={{ gap: 8 }}>
         <Row gap={8} wrap>
-          <Text style={textStyle(theme, 12, true)}>文档</Text>
           <Text style={textStyle(theme, 10, true)}>
             {t("下载通过 AutoWonder CLI，首次使用需要允许下载 CLI。")}
           </Text>
           <Button
-            label="刷新"
+            label={documentsQuery.isFetching ? "刷新中…" : "刷新"}
             theme={theme}
             compact
             icon="RefreshCw"
+            disabled={documentsQuery.isFetching}
             onPress={() => void documentsQuery.refetch()}
           />
           <Button
@@ -264,85 +264,90 @@ export function WorkitemDocuments({
         {!documentsQuery.isLoading && !documentsQuery.error && documents.length === 0 ? (
           <Text style={textStyle(theme, 11, true)}>暂无附件。</Text>
         ) : null}
-        {documents.map((document) => {
-          const artifactId = asNumber(document.id);
-          const fileName = asString(document.name);
-          const name =
-            fileName || t("文档 #{{id}}", { id: artifactId ?? "—" });
-          const meta = [
-            asString(document.type) || t("文档"),
-            formatSize(document.size),
-            compact ? "" : formatDateTime(document.gmtCreate),
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          const confirmingDelete = deleteId === artifactId;
-          return (
-            <View
-              key={String(artifactId ?? name)}
-              style={{
-                borderTopWidth: 1,
-                borderTopColor: theme.colors.border,
-                paddingTop: 9,
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Text
-                  numberOfLines={1}
+        {!documentsQuery.isLoading && !documentsQuery.error
+          ? documents.map((document) => {
+              const artifactId = asNumber(document.id);
+              const fileName = asString(document.name);
+              const name =
+                fileName || t("文档 #{{id}}", { id: artifactId ?? "—" });
+              const meta = [
+                asString(document.type) || t("文档"),
+                formatSize(document.size),
+                compact ? "" : formatDateTime(document.gmtCreate),
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const confirmingDelete = deleteId === artifactId;
+              return (
+                <View
+                  key={String(artifactId ?? name)}
                   style={{
-                    color: theme.colors.foreground,
-                    fontSize: 12,
-                    flex: 1,
-                    minWidth: 0,
+                    borderTopWidth: 1,
+                    borderTopColor: theme.colors.border,
+                    paddingTop: 9,
                   }}
                 >
-                  {name}
-                </Text>
-                <Text numberOfLines={1} style={{ ...textStyle(theme, 10, true), flexShrink: 1 }}>
-                  {meta}
-                </Text>
-                {fileName ? (
-                  <Button
-                    label={busy === "preview" ? t("加载中…") : t("预览")}
-                    theme={theme}
-                    compact
-                    iconOnly
-                    icon="Eye"
-                    disabled={busy !== null}
-                    onPress={() => requestPreview(fileName)}
-                  />
-                ) : null}
-                <Button
-                  label={busy === "download" ? "下载中…" : "下载"}
-                  theme={theme}
-                  compact
-                  iconOnly
-                  icon="Download"
-                  disabled={busy !== null || !fileName}
-                  onPress={() => requestDownload(fileName)}
-                />
-                <Button
-                  label={
-                    busy === `delete-${artifactId}`
-                      ? "删除中…"
-                      : confirmingDelete
-                        ? "确认删除"
-                        : "删除"
-                  }
-                  theme={theme}
-                  compact
-                  tone="danger"
-                  iconOnly
-                  icon={confirmingDelete ? "AlertTriangle" : "Trash2"}
-                  disabled={busy !== null || artifactId === undefined}
-                  onPress={() => {
-                    if (artifactId !== undefined) void deleteDocument(artifactId);
-                  }}
-                />
-              </View>
-            </View>
-          );
-        })}
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        color: theme.colors.foreground,
+                        fontSize: 12,
+                        flex: 1,
+                        minWidth: 0,
+                      }}
+                    >
+                      {name}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={{ ...textStyle(theme, 10, true), flexShrink: 1 }}
+                    >
+                      {meta}
+                    </Text>
+                    {fileName ? (
+                      <Button
+                        label={busy === "preview" ? t("加载中…") : t("预览")}
+                        theme={theme}
+                        compact
+                        iconOnly
+                        icon="Eye"
+                        disabled={busy !== null}
+                        onPress={() => requestPreview(fileName)}
+                      />
+                    ) : null}
+                    <Button
+                      label={busy === "download" ? "下载中…" : "下载"}
+                      theme={theme}
+                      compact
+                      iconOnly
+                      icon="Download"
+                      disabled={busy !== null || !fileName}
+                      onPress={() => requestDownload(fileName)}
+                    />
+                    <Button
+                      label={
+                        busy === `delete-${artifactId}`
+                          ? "删除中…"
+                          : confirmingDelete
+                            ? "确认删除"
+                            : "删除"
+                      }
+                      theme={theme}
+                      compact
+                      tone="danger"
+                      iconOnly
+                      icon={confirmingDelete ? "AlertTriangle" : "Trash2"}
+                      disabled={busy !== null || artifactId === undefined}
+                      onPress={() => {
+                        if (artifactId !== undefined) void deleteDocument(artifactId);
+                      }}
+                    />
+                  </View>
+                </View>
+              );
+            })
+          : null}
 
         {downloaded.length > 0 ? (
           <View style={{ gap: 6 }}>
@@ -369,7 +374,7 @@ export function WorkitemDocuments({
             />
           </View>
         ) : null}
-      </Card>
+      </View>
 
       {previewState ? (
         <WideModal

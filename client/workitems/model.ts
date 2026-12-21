@@ -274,3 +274,17 @@ export function workitemAssigneeText(
   const fallback = asString(item.assigneeDisplayName) || asString(item.assigneeName);
   return fallback && fallback !== "未指派" ? fallback : unassignedLabel;
 }
+
+export function isDeliveryStateReady(input: {
+  isSuccess: boolean;
+  isFetching: boolean;
+  isError: boolean;
+  closed: unknown;
+}): boolean {
+  return (
+    input.isSuccess &&
+    !input.isFetching &&
+    !input.isError &&
+    typeof input.closed === "boolean"
+  );
+}

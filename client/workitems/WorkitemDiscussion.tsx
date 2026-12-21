@@ -47,7 +47,7 @@ export function WorkitemDiscussion({
     setComment("");
     setMentionedAgents([]);
     setCommentSelection({ start: 0, end: 0 });
-  }, [workitemId]);
+  }, [workspaceId, workitemId]);
 
   const agentsQuery = useQuery({
     queryKey: optionsKey(scope, workspaceId, "agents"),
@@ -59,6 +59,7 @@ export function WorkitemDiscussion({
       if (response.isError) throw new Error(response.contentText ?? t("数字员工加载失败"));
       return response.data;
     },
+    enabled: workitemId !== undefined,
     retry: 1,
   });
   const commentsQuery = useQuery({
@@ -166,7 +167,7 @@ export function WorkitemDiscussion({
   return (
     <View style={{ gap: 12 }}>
       <View style={{ gap: 8 }}>
-        <Text style={textStyle(theme, 12, true)}>{t("评论 & 时间线")}</Text>
+        <Text style={textStyle(theme, 12, true)}>{t("讨论")}</Text>
         <TextInput
           ref={commentInputRef}
           value={comment}

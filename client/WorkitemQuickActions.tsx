@@ -30,6 +30,7 @@ import {
 } from "./lib";
 import { awKey, optionsKey } from "./query";
 import { useAwScope } from "./scope";
+import { workitemAssigneeText } from "./workitems/model";
 
 export function WorkitemQuickActions({
   data,
@@ -84,6 +85,7 @@ export function WorkitemQuickActions({
       if (response.isError) throw new Error(response.contentText ?? "数字员工加载失败");
       return response.data;
     },
+    enabled: workitemId !== undefined,
     retry: 1,
   });
 
@@ -121,8 +123,7 @@ export function WorkitemQuickActions({
   }, [template.transitions, currentStatusNodeId, nodeName, nodes, t]);
 
   const agents = listItems(agentsQuery.data, "items");
-  const assignee =
-    asString(data.assigneeLabel) || asString(data.assigneeDisplayName) || "未指派";
+  const assignee = workitemAssigneeText(data, t("未指派"));
   const currentStatusName = asString(data.statusName) || "—";
 
   async function transition(toNodeId: number, label: string) {

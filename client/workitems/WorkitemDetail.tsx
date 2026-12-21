@@ -1,25 +1,23 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useEffect, useState } from "react";
 import { View } from "react-native";
 import type { ToolDescriptor } from "../../shared/contracts";
-import { Badge, Chip, Divider, KeyValueRows, MarkdownBlock, Row, textStyle } from "../components";
+import { Badge, Divider, KeyValueRows, MarkdownBlock, Row, textStyle } from "../components";
 import { Text } from "../Text";
 import { WorkitemDocuments } from "../WorkitemDocuments";
 import { useI18n } from "../i18n";
-import { FIELD_LABELS, asArray, asNumber, asString, displayStatus, formatDateTime, formatValue } from "../lib";
+import {
+  FIELD_LABELS,
+  asArray,
+  asNumber,
+  asString,
+  displayStatus,
+  formatDateTime,
+  formatValue,
+} from "../lib";
 import type { ResourceDef } from "../resource/types";
 import { DetailActions } from "../resource/DetailActions";
 import { WorkitemDelivery } from "./WorkitemDelivery";
 import { WorkitemDiscussion } from "./WorkitemDiscussion";
-
-type WorkitemTab = "overview" | "discussion" | "delivery" | "documents";
-
-const TABS: { id: WorkitemTab; label: string }[] = [
-  { id: "overview", label: "概览与动作" },
-  { id: "discussion", label: "讨论" },
-  { id: "delivery", label: "交付" },
-  { id: "documents", label: "文档" },
-];
 
 function HealthSection({
   data,
@@ -112,107 +110,109 @@ export function WorkitemDetail({
   onChanged: () => void;
 }) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<WorkitemTab>("overview");
-  const [visited, setVisited] = useState<Set<WorkitemTab>>(() => new Set(["overview"]));
   const workitemId = asNumber(data.id);
-
-  useEffect(() => {
-    setTab("overview");
-  }, [workitemId, workspaceId]);
-
   const content = resource.contentField ? asString(data[resource.contentField]) : "";
+  const hasContent = content.trim().length > 0;
+  const summaryEntries = (resource.summaryFields ?? []).map((field) => ({
+    label: FIELD_LABELS[field] ?? field,
+    value: data[field],
+  }));
+  const hasSummary = summaryEntries.some(
+    ({ value }) => value !== null && value !== undefined && value !== "",
+  );
+  const sectionKey =
+    workitemId === undefined ? "missing" : `${workspaceId}:${workitemId}`;
 
-  function selectTab(next: WorkitemTab) {
-    setTab(next);
-    setVisited((current) => {
-      if (current.has(next)) return current;
-      const updated = new Set(current);
-      updated.add(next);
-      return updated;
-    });
+  function unavailableSection(title: string) {
+    return (
+      <View style={{ gap: 8 }}>
+        <Text style={textStyle(theme, 12, true)}>{title}</Text>
+        <Text style={textStyle(theme, 11, true)}>
+          {t("缺少工单 ID，相关内容不可用。")}
+        </Text>
+      </View>
+    );
   }
 
   return (
     <View style={{ gap: 12 }}>
-      <Row gap={6}>
-        {TABS.map((entry) => (
-          <Chip
-            key={entry.id}
-            label={entry.label}
-            active={tab === entry.id}
-            theme={theme}
-            onPress={() => selectTab(entry.id)}
-          />
-        ))}
-      </Row>
+      {workitemId !== undefined ? (
+        <DetailActions
+          key={`actions-${sectionKey}`}
+          data={data}
+          resource={resource}
+          workspaceId={workspaceId}
+          theme={theme}
+          compact={compact}
+          tools={tools}
+          onAction={onAction}
+          onChanged={onChanged}
+        />
+      ) : (
+        unavailableSection(t("操作"))
+      )}
 
-      <View style={{ display: tab === "overview" ? "flex" : "none", gap: 12 }}>
-          <DetailActions
-            data={data}
-            resource={resource}
-            workspaceId={workspaceId}
+      <Divider theme={theme} />
+      <HealthSection data={data} theme={theme} compact={compact} />
+
+      <Divider theme={theme} />
+      <View style={{ gap: 8 }}>
+        <Text style={textStyle(theme, 12, true)}>{t("摘要")}</Text>
+        {hasSummary ? (
+          <KeyValueRows
+            columns={compact ? 1 : 2}
             theme={theme}
-            compact={compact}
-            tools={tools}
-            onAction={onAction}
-            onChanged={onChanged}
+            entries={summaryEntries}
           />
-          <Divider theme={theme} />
-          <HealthSection data={data} theme={theme} compact={compact} />
-          {resource.summaryFields && resource.summaryFields.length > 0 ? (
-            <>
-              <Divider theme={theme} />
-              <View style={{ gap: 8 }}>
-                <Text style={textStyle(theme, 12, true)}>{t("摘要")}</Text>
-                <KeyValueRows
-                  columns={compact ? 1 : 2}
-                  theme={theme}
-                  entries={resource.summaryFields.map((field) => ({
-                    label: FIELD_LABELS[field] ?? field,
-                    value: data[field],
-                  }))}
-                />
-              </View>
-            </>
-          ) : null}
-          {content ? (
-            <>
-              <Divider theme={theme} />
-              <View style={{ gap: 6 }}>
-                <Text style={textStyle(theme, 12, true)}>{t("正文")}</Text>
-                <MarkdownBlock text={content} theme={theme} maxHeight={compact ? 300 : 420} />
-              </View>
-            </>
-          ) : null}
+        ) : (
+          <Text style={textStyle(theme, 11, true)}>{t("暂无摘要。")}</Text>
+        )}
       </View>
 
-      {visited.has("discussion") ? (
-        <View style={{ display: tab === "discussion" ? "flex" : "none" }}>
-          <WorkitemDiscussion
-            data={data}
-            workspaceId={workspaceId}
-            theme={theme}
-            compact={compact}
-            onChanged={onChanged}
-          />
-        </View>
-      ) : null}
+      <Divider theme={theme} />
+      <View style={{ gap: 8 }}>
+        <Text style={textStyle(theme, 12, true)}>{t("正文")}</Text>
+        {hasContent ? (
+          <MarkdownBlock text={content} theme={theme} />
+        ) : (
+          <Text style={textStyle(theme, 11, true)}>{t("暂无正文。")}</Text>
+        )}
+      </View>
 
-      {visited.has("delivery") ? (
-        <View style={{ display: tab === "delivery" ? "flex" : "none" }}>
-          <WorkitemDelivery
-            data={data}
-            workspaceId={workspaceId}
-            theme={theme}
-            compact={compact}
-            onChanged={onChanged}
-          />
-        </View>
-      ) : null}
+      <Divider theme={theme} />
+      {workitemId !== undefined ? (
+        <WorkitemDiscussion
+          key={`discussion-${sectionKey}`}
+          data={data}
+          workspaceId={workspaceId}
+          theme={theme}
+          compact={compact}
+          onChanged={onChanged}
+        />
+      ) : (
+        unavailableSection(t("讨论"))
+      )}
 
-      {visited.has("documents") && workitemId !== undefined ? (
-        <View style={{ display: tab === "documents" ? "flex" : "none" }}>
+      <Divider theme={theme} />
+      {workitemId !== undefined ? (
+        <WorkitemDelivery
+          key={`delivery-${sectionKey}`}
+          data={data}
+          workspaceId={workspaceId}
+          theme={theme}
+          compact={compact}
+          onChanged={onChanged}
+        />
+      ) : (
+        unavailableSection(t("交付"))
+      )}
+
+      <Divider theme={theme} />
+      {workitemId !== undefined ? (
+        <View style={{ gap: 8 }}>
+          <Text style={textStyle(theme, 12, true)}>{t("文档")}</Text>
           <WorkitemDocuments
+            key={`documents-${sectionKey}`}
             workspaceId={workspaceId}
             workitemId={workitemId}
             theme={theme}
@@ -220,7 +220,9 @@ export function WorkitemDetail({
             onChanged={onChanged}
           />
         </View>
-      ) : null}
+      ) : (
+        unavailableSection(t("文档"))
+      )}
     </View>
   );
 }

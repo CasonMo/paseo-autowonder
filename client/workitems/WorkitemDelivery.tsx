@@ -12,6 +12,7 @@ import { Badge, Button, Divider, Loading, Row, textStyle } from "../components";
 import { canPauseDispatch } from "../executions/model";
 import { awKey, optionsKey } from "../query";
 import { useAwScope } from "../scope";
+import { isDeliveryStateReady } from "./model";
 import {
   asArray,
   asNumber,
@@ -53,16 +54,12 @@ export function WorkitemDelivery({
   const workitemId = asNumber(data.id);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
-  const [showRecovery, setShowRecovery] = useState(false);
-  const [showExecutions, setShowExecutions] = useState(false);
   const [expandedExecution, setExpandedExecution] = useState<number | null>(null);
 
   useEffect(() => {
     setConfirmKey(null);
-    setShowRecovery(false);
-    setShowExecutions(false);
     setExpandedExecution(null);
-  }, [workitemId]);
+  }, [workspaceId, workitemId]);
 
   const recoveryQuery = useQuery({
     queryKey: awKey(scope, workspaceId, "workitem-delivery", workitemId),
@@ -87,12 +84,19 @@ export function WorkitemDelivery({
       if (response.isError) throw new Error(response.contentText ?? t("数字员工加载失败"));
       return response.data;
     },
+    enabled: workitemId !== undefined,
     retry: 1,
   });
 
   const recovery = asRecord(recoveryQuery.data);
   const executions = asArray(recovery.executions).map(asRecord);
   const restarts = asArray(recovery.restarts).map(asRecord);
+  const deliveryStateReady = isDeliveryStateReady({
+    isSuccess: recoveryQuery.isSuccess,
+    isFetching: recoveryQuery.isFetching,
+    isError: recoveryQuery.isError,
+    closed: recovery.closed,
+  });
   const agents = listItems(agentsQuery.data, "items");
   const agentNames = useMemo(() => {
     const map = new Map<number, string>();
@@ -122,12 +126,16 @@ export function WorkitemDelivery({
       counts.set(status, (counts.get(status) ?? 0) + 1);
     }
     return [...counts.entries()]
-      .map(([status, count]) => `${displayStatus(status) || status} ${count}`)
+      .map(([status, count]) => `${t(displayStatus(status)) || status} ${count}`)
       .join(" · ");
-  }, [executions]);
+  }, [executions, t]);
+
+  useEffect(() => {
+    setConfirmKey(null);
+  }, [recovery.closed, recoveryQuery.isFetching]);
 
   async function pauseExecution(dispatchId: number) {
-    if (workitemId === undefined || busy !== null) return;
+    if (workitemId === undefined || busy !== null || !deliveryStateReady) return;
     setBusy(`pause-${dispatchId}`);
     try {
       const response = await call({
@@ -149,7 +157,7 @@ export function WorkitemDelivery({
   }
 
   async function deliveryAction(action: string, dispatchId?: number, key?: string) {
-    if (workitemId === undefined || busy !== null) return;
+    if (workitemId === undefined || busy !== null || !deliveryStateReady) return;
     const confirm = key ?? `${action}-${dispatchId ?? "workitem"}`;
     const destructive = ["cancel", "close"].includes(action);
     if (destructive && confirmKey !== confirm) {
@@ -187,118 +195,87 @@ export function WorkitemDelivery({
 
   return (
     <View style={{ gap: 10 }}>
-      <View
-        style={{
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          borderRadius: 10,
-          backgroundColor: theme.colors.surface1,
-          padding: 12,
-          gap: 10,
-        }}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("交付恢复")}
-          accessibilityState={{ expanded: showRecovery }}
-          onPress={() => setShowRecovery((value) => !value)}
-          style={({ pressed }) => ({
-            minHeight: 36,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            opacity: pressed ? 0.8 : 1,
-          })}
-        >
-          <Text style={textStyle(theme, 12, true)}>{t("交付恢复")}</Text>
-          {recovery.closed === true ? (
-            <Badge label={t("已关闭")} theme={theme} tone="muted" />
-          ) : null}
+      <Row gap={6}>
+        <Text style={textStyle(theme, 12, true)}>{t("交付")}</Text>
+        {deliveryStateReady && recovery.closed === true ? (
+          <Badge label={t("已关闭")} theme={theme} tone="muted" />
+        ) : null}
+        {deliveryStateReady ? (
           <Badge label={String(executions.length)} theme={theme} tone="accent" />
-          <View style={{ flex: 1 }} />
-          <Icon
-            name={showRecovery ? "ChevronUp" : "ChevronDown"}
-            size={15}
-            color={theme.colors.foregroundMuted}
+        ) : null}
+      </Row>
+
+      <Row gap={6}>
+        <Button
+          label={recoveryQuery.isFetching ? "刷新中…" : "刷新"}
+          theme={theme}
+          compact={compact}
+          icon="RefreshCw"
+          disabled={recoveryQuery.isFetching}
+          onPress={() => void recoveryQuery.refetch()}
+        />
+        <Button
+          label={
+            deliveryStateReady
+              ? recovery.closed === true
+                ? "重新打开"
+                : confirmKey === "close-workitem"
+                  ? "再点确认"
+                  : "关闭工单"
+              : "交付状态未就绪"
+          }
+          theme={theme}
+          compact={compact}
+          tone={
+            deliveryStateReady && recovery.closed === false ? "danger" : "default"
+          }
+          disabled={!deliveryStateReady || busy !== null}
+          onPress={() => {
+            if (!deliveryStateReady) return;
+            void deliveryAction(
+              recovery.closed === true ? "reopen" : "close",
+              undefined,
+              recovery.closed === true ? "reopen-workitem" : "close-workitem",
+            );
+          }}
+        />
+      </Row>
+
+      {executions.length > 0 ? (
+        <Text translate={false} style={textStyle(theme, 10, true)}>
+          {executionSummary}
+          {restarts.length > 0 ? ` · ${t("重启记录")} ${restarts.length}` : ""}
+        </Text>
+      ) : null}
+
+      {recoveryQuery.isLoading ? (
+        <Loading theme={theme} label={t("读取交付记录…")} />
+      ) : null}
+      {recoveryQuery.error ? (
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
+            {errorMessage(recoveryQuery.error)}
+          </Text>
+          <Button
+            label="重试"
+            theme={theme}
+            compact
+            onPress={() => void recoveryQuery.refetch()}
           />
-        </Pressable>
+        </View>
+      ) : null}
 
-        {showRecovery ? (
-          <>
-            <Row gap={6}>
-              <Button
-                label={
-                  showExecutions
-                    ? "收起执行记录"
-                    : t("展开执行记录（{{count}}）", { count: executions.length })
-                }
-                theme={theme}
-                compact={compact}
-                icon={showExecutions ? "ChevronUp" : "ChevronDown"}
-                onPress={() => {
-                  if (showExecutions) setExpandedExecution(null);
-                  setShowExecutions((value) => !value);
-                }}
-              />
-              <Button
-                label={recoveryQuery.isFetching ? "刷新中…" : "刷新"}
-                theme={theme}
-                compact={compact}
-                icon="RefreshCw"
-                disabled={recoveryQuery.isFetching}
-                onPress={() => void recoveryQuery.refetch()}
-              />
-              <Button
-                label={
-                  recovery.closed === true
-                    ? "重新打开"
-                    : confirmKey === "close-workitem"
-                      ? "再点确认"
-                      : "关闭工单"
-                }
-                theme={theme}
-                compact={compact}
-                tone={recovery.closed === true ? "default" : "danger"}
-                disabled={busy !== null}
-                onPress={() =>
-                  void deliveryAction(
-                    recovery.closed === true ? "reopen" : "close",
-                    undefined,
-                    recovery.closed === true ? "reopen-workitem" : "close-workitem",
-                  )
-                }
-              />
-            </Row>
-
-            {executions.length > 0 ? (
-              <Text style={textStyle(theme, 10, true)}>
-                {executionSummary}
-                {restarts.length > 0 ? ` · ${t("重启记录")} ${restarts.length}` : ""}
-              </Text>
-            ) : null}
-
-            {recoveryQuery.isLoading ? (
-              <Loading theme={theme} label={t("读取交付记录…")} />
-            ) : null}
-            {recoveryQuery.error ? (
-              <View style={{ gap: 6 }}>
-                <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
-                  {errorMessage(recoveryQuery.error)}
-                </Text>
-                <Button
-                  label="重试"
-                  theme={theme}
-                  compact
-                  onPress={() => void recoveryQuery.refetch()}
-                />
-              </View>
-            ) : null}
-            {!recoveryQuery.isLoading && !recoveryQuery.error && executions.length === 0 ? (
+      {!recoveryQuery.isLoading && !recoveryQuery.error ? (
+        <>
+          <View style={{ gap: 7 }}>
+            <Text style={textStyle(theme, 11, true)}>
+              {t("执行记录")} · {executions.length}
+            </Text>
+            {executions.length === 0 ? (
               <Text style={textStyle(theme, 11, true)}>{t("暂无执行记录")}</Text>
-            ) : null}
-
-            {showExecutions
-              ? executions.map((execution, index) => {
+            ) : (
+              <View style={{ gap: 7 }}>
+                {executions.map((execution, index) => {
                   const dispatchId = asNumber(execution.dispatchId);
                   const status = asString(execution.status);
                   const pausable = canPauseDispatch(status);
@@ -334,26 +311,40 @@ export function WorkitemDelivery({
                           opacity: pressed ? 0.8 : 1,
                         })}
                       >
-                        <Text
-                          style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}
+                        <View
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 6,
+                          }}
                         >
-                          {t("派发")} #{asString(dispatchId) || "—"}
-                        </Text>
-                        {status ? <Badge label={displayStatus(status)} theme={theme} /> : null}
-                        {asString(execution.phase) ? (
-                          <Badge label={asString(execution.phase)} theme={theme} tone="muted" />
-                        ) : null}
-                        {asNumber(execution.attempt) !== undefined ? (
-                          <Text style={textStyle(theme, 10, true)}>
-                            {t("尝试")} {asNumber(execution.attempt)}
+                          <Text
+                            style={{
+                              color: theme.colors.foreground,
+                              fontSize: 12,
+                              fontWeight: "600",
+                            }}
+                          >
+                            {t("派发")} #{asString(dispatchId) || "—"}
                           </Text>
-                        ) : null}
-                        {asString(execution.updatedAt) ? (
-                          <Text style={textStyle(theme, 10, true)}>
-                            {formatDateTime(execution.updatedAt)}
-                          </Text>
-                        ) : null}
-                        <View style={{ flex: 1 }} />
+                          {status ? <Badge label={displayStatus(status)} theme={theme} /> : null}
+                          {asString(execution.phase) ? (
+                            <Badge label={asString(execution.phase)} theme={theme} tone="muted" />
+                          ) : null}
+                          {asNumber(execution.attempt) !== undefined ? (
+                            <Text style={textStyle(theme, 10, true)}>
+                              {t("尝试")} {asNumber(execution.attempt)}
+                            </Text>
+                          ) : null}
+                          {asString(execution.updatedAt) ? (
+                            <Text style={textStyle(theme, 10, true)}>
+                              {formatDateTime(execution.updatedAt)}
+                            </Text>
+                          ) : null}
+                        </View>
                         <Icon
                           name={expanded ? "ChevronUp" : "ChevronDown"}
                           size={13}
@@ -397,7 +388,7 @@ export function WorkitemDelivery({
                                 theme={theme}
                                 compact
                                 icon="Pause"
-                                disabled={busy !== null}
+                                disabled={busy !== null || !deliveryStateReady}
                                 onPress={() => void pauseExecution(dispatchId)}
                               />
                             ) : null}
@@ -407,7 +398,7 @@ export function WorkitemDelivery({
                                 theme={theme}
                                 compact
                                 icon="RefreshCw"
-                                disabled={busy !== null}
+                                disabled={busy !== null || !deliveryStateReady}
                                 onPress={() => void deliveryAction("retry", dispatchId)}
                               />
                             ) : null}
@@ -418,7 +409,7 @@ export function WorkitemDelivery({
                                 compact
                                 tone="danger"
                                 icon="X"
-                                disabled={busy !== null}
+                                disabled={busy !== null || !deliveryStateReady}
                                 onPress={() => void deliveryAction("cancel", dispatchId)}
                               />
                             ) : null}
@@ -427,168 +418,172 @@ export function WorkitemDelivery({
                       ) : null}
                     </View>
                   );
-                })
-              : null}
+                })}
+              </View>
+            )}
+          </View>
 
-            {restarts.length > 0 ? (
-              <View style={{ gap: 4 }}>
-                <Divider theme={theme} />
-                <Text style={textStyle(theme, 11, true)}>
-                  {t("重启记录")} · {restarts.length}
-                </Text>
-                <ScrollView
-                  horizontal
-                  nestedScrollEnabled
-                  showsHorizontalScrollIndicator
-                  style={{ maxWidth: "100%" }}
+          <Divider theme={theme} />
+
+          <View style={{ gap: 7 }}>
+            <Text style={textStyle(theme, 11, true)}>
+              {t("重启记录")} · {restarts.length}
+            </Text>
+            {restarts.length === 0 ? (
+              <Text style={textStyle(theme, 11, true)}>{t("暂无重启记录")}</Text>
+            ) : (
+              <ScrollView
+                horizontal
+                nestedScrollEnabled
+                showsHorizontalScrollIndicator
+                style={{ maxWidth: "100%" }}
+              >
+                <View
+                  style={{
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    borderRadius: 6,
+                    overflow: "hidden",
+                  }}
                 >
-                  <View
-                    style={{
-                      borderWidth: 1,
-                      borderColor: theme.colors.border,
-                      borderRadius: 6,
-                      overflow: "hidden",
-                    }}
-                  >
-                    <View style={{ flexDirection: "row", backgroundColor: theme.colors.surface2 }}>
-                      {RESTART_COLUMNS.map((column, columnIndex) => (
-                        <View
-                          key={column.label}
+                  <View style={{ flexDirection: "row", backgroundColor: theme.colors.surface2 }}>
+                    {RESTART_COLUMNS.map((column, columnIndex) => (
+                      <View
+                        key={column.label}
+                        style={{
+                          width: column.width,
+                          paddingHorizontal: 8,
+                          paddingVertical: 6,
+                          borderRightWidth: columnIndex === RESTART_COLUMNS.length - 1 ? 0 : 1,
+                          borderRightColor: theme.colors.border,
+                        }}
+                      >
+                        <Text
                           style={{
-                            width: column.width,
-                            paddingHorizontal: 8,
-                            paddingVertical: 6,
-                            borderRightWidth: columnIndex === RESTART_COLUMNS.length - 1 ? 0 : 1,
-                            borderRightColor: theme.colors.border,
+                            color: theme.colors.foreground,
+                            fontSize: 11,
+                            fontWeight: "600",
                           }}
                         >
-                          <Text
+                          {t(column.label)}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                  {restarts.map((restart, index) => {
+                    const restartStatus = asString(restart.status);
+                    const stopReason = asString(restart.stop_reason);
+                    const operatorId = asString(restart.requested_by);
+                    const operatorType = asString(restart.operator_type);
+                    const dispatchId = asNumber(restart.dispatch_id);
+                    const dispatchAgent =
+                      dispatchId !== undefined ? dispatchAgents.get(dispatchId) : undefined;
+                    const agentId = asNumber(restart.agent_id) ?? dispatchAgent?.id;
+                    const agentName =
+                      asString(restart.agent_name) ||
+                      dispatchAgent?.name ||
+                      (agentId !== undefined ? agentNames.get(agentId) : "") ||
+                      "";
+                    const cells: { text: string; color: string; subtext?: string }[] = [
+                      {
+                        text: asString(restart.restart_round) || String(index + 1),
+                        color: theme.colors.foreground,
+                      },
+                      {
+                        text: restartStatus ? t(displayStatus(restartStatus)) : "—",
+                        color:
+                          restartStatus === "FAILED" || restartStatus === "ERROR"
+                            ? theme.colors.statusDanger
+                            : restartStatus === "STARTED"
+                              ? theme.colors.accent
+                              : theme.colors.foregroundMuted,
+                        subtext: stopReason || undefined,
+                      },
+                      {
+                        text:
+                          agentId !== undefined
+                            ? `${agentName || t("数字员工")} #${agentId}`
+                            : dispatchId !== undefined
+                              ? `#${dispatchId}`
+                              : "—",
+                        color:
+                          agentId !== undefined
+                            ? theme.colors.foreground
+                            : theme.colors.foregroundMuted,
+                      },
+                      {
+                        text: operatorId
+                          ? `#${operatorId}${operatorType ? ` · ${t(displayStatus(operatorType))}` : ""}`
+                          : "—",
+                        color: operatorId ? theme.colors.foreground : theme.colors.foregroundMuted,
+                      },
+                      {
+                        text: asString(restart.gmt_create)
+                          ? formatDateTime(restart.gmt_create)
+                          : "—",
+                        color: theme.colors.foreground,
+                      },
+                      {
+                        text: asString(restart.gmt_modified)
+                          ? formatDateTime(restart.gmt_modified)
+                          : "—",
+                        color: theme.colors.foreground,
+                      },
+                    ];
+                    return (
+                      <View
+                        key={String(asString(restart.id) || index)}
+                        style={{
+                          flexDirection: "row",
+                          borderTopWidth: 1,
+                          borderTopColor: theme.colors.border,
+                          backgroundColor:
+                            index % 2 === 1 ? theme.colors.surface0 : "transparent",
+                        }}
+                      >
+                        {cells.map((cell, columnIndex) => (
+                          <View
+                            key={RESTART_COLUMNS[columnIndex]?.label ?? columnIndex}
                             style={{
-                              color: theme.colors.foreground,
-                              fontSize: 11,
-                              fontWeight: "600",
+                              width: RESTART_COLUMNS[columnIndex]?.width,
+                              paddingHorizontal: 8,
+                              paddingVertical: 6,
+                              borderRightWidth:
+                                columnIndex === RESTART_COLUMNS.length - 1 ? 0 : 1,
+                              borderRightColor: theme.colors.border,
                             }}
                           >
-                            {t(column.label)}
-                          </Text>
-                        </View>
-                      ))}
-                    </View>
-                    {restarts.map((restart, index) => {
-                      const restartStatus = asString(restart.status);
-                      const stopReason = asString(restart.stop_reason);
-                      const operatorId = asString(restart.requested_by);
-                      const operatorType = asString(restart.operator_type);
-                      const dispatchId = asNumber(restart.dispatch_id);
-                      const dispatchAgent =
-                        dispatchId !== undefined ? dispatchAgents.get(dispatchId) : undefined;
-                      const agentId = asNumber(restart.agent_id) ?? dispatchAgent?.id;
-                      const agentName =
-                        asString(restart.agent_name) ||
-                        dispatchAgent?.name ||
-                        (agentId !== undefined ? agentNames.get(agentId) : "") ||
-                        "";
-                      const cells: { text: string; color: string; subtext?: string }[] = [
-                        {
-                          text: asString(restart.restart_round) || String(index + 1),
-                          color: theme.colors.foreground,
-                        },
-                        {
-                          text: restartStatus ? t(displayStatus(restartStatus)) : "—",
-                          color:
-                            restartStatus === "FAILED" || restartStatus === "ERROR"
-                              ? theme.colors.statusDanger
-                              : restartStatus === "STARTED"
-                                ? theme.colors.accent
-                                : theme.colors.foregroundMuted,
-                          subtext: stopReason || undefined,
-                        },
-                        {
-                          text:
-                            agentId !== undefined
-                              ? `${agentName || t("数字员工")} #${agentId}`
-                              : dispatchId !== undefined
-                                ? `#${dispatchId}`
-                                : "—",
-                          color:
-                            agentId !== undefined
-                              ? theme.colors.foreground
-                              : theme.colors.foregroundMuted,
-                        },
-                        {
-                          text: operatorId
-                            ? `#${operatorId}${operatorType ? ` · ${t(displayStatus(operatorType))}` : ""}`
-                            : "—",
-                          color: operatorId ? theme.colors.foreground : theme.colors.foregroundMuted,
-                        },
-                        {
-                          text: asString(restart.gmt_create)
-                            ? formatDateTime(restart.gmt_create)
-                            : "—",
-                          color: theme.colors.foreground,
-                        },
-                        {
-                          text: asString(restart.gmt_modified)
-                            ? formatDateTime(restart.gmt_modified)
-                            : "—",
-                          color: theme.colors.foreground,
-                        },
-                      ];
-                      return (
-                        <View
-                          key={String(asString(restart.id) || index)}
-                          style={{
-                            flexDirection: "row",
-                            borderTopWidth: 1,
-                            borderTopColor: theme.colors.border,
-                            backgroundColor:
-                              index % 2 === 1 ? theme.colors.surface0 : "transparent",
-                          }}
-                        >
-                          {cells.map((cell, columnIndex) => (
-                            <View
-                              key={RESTART_COLUMNS[columnIndex]?.label ?? columnIndex}
-                              style={{
-                                width: RESTART_COLUMNS[columnIndex]?.width,
-                                paddingHorizontal: 8,
-                                paddingVertical: 6,
-                                borderRightWidth:
-                                  columnIndex === RESTART_COLUMNS.length - 1 ? 0 : 1,
-                                borderRightColor: theme.colors.border,
-                              }}
+                            <Text
+                              selectable
+                              translate={false}
+                              style={{ color: cell.color, fontSize: 11 }}
                             >
+                              {cell.text}
+                            </Text>
+                            {cell.subtext ? (
                               <Text
                                 selectable
                                 translate={false}
-                                style={{ color: cell.color, fontSize: 11 }}
+                                style={{
+                                  color: theme.colors.statusDanger,
+                                  fontSize: 10,
+                                  lineHeight: 14,
+                                }}
                               >
-                                {cell.text}
+                                {cell.subtext}
                               </Text>
-                              {cell.subtext ? (
-                                <Text
-                                  selectable
-                                  translate={false}
-                                  style={{
-                                    color: theme.colors.statusDanger,
-                                    fontSize: 10,
-                                    lineHeight: 14,
-                                  }}
-                                >
-                                  {cell.subtext}
-                                </Text>
-                              ) : null}
-                            </View>
-                          ))}
-                        </View>
-                      );
-                    })}
-                  </View>
-                </ScrollView>
-              </View>
-            ) : null}
-          </>
-        ) : null}
-      </View>
+                            ) : null}
+                          </View>
+                        ))}
+                      </View>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+            )}
+          </View>
+        </>
+      ) : null}
     </View>
   );
 }
