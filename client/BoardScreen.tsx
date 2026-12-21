@@ -1,7 +1,14 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { ScrollView, View } from "react-native";
 import {
   autowonderSettings,
@@ -31,8 +38,8 @@ import { Button, Empty, ErrorBox, Loading } from "./components";
 import { useI18n } from "./i18n";
 import { asNumber, asRecord, errorMessage, listItems, withAssigneeLabel } from "./lib";
 import { DEFAULT_SECTION, resolveSectionParam } from "./navigation";
-import { boardRouteKey, isWorkspaceAvailable, resolveBoardRoute } from "./board-route";
-import { awKey, awScopeKey, settingsRevisionOf } from "./query";
+import { boardRouteKey, isWorkspaceAvailable, planBoardRoute } from "./board-route";
+import { awConnectionScope, awKey } from "./query";
 import { AwScopeProvider } from "./scope";
 
 interface DetailState {
@@ -100,27 +107,69 @@ export function BoardScreen(props: PluginScreenProps) {
     );
   }
 
-  const scope = awScopeKey(props.host.id, settingsRevisionOf(settings));
+  const scope = awConnectionScope(props.host.id, settings);
   return <WorkbenchContent {...props} scope={scope} />;
 }
 
-function WorkbenchContent({
+function WorkbenchContent(props: PluginScreenProps & { scope: string }) {
+  const { t } = useI18n();
+  const { theme, layout, scope } = props;
+  const compact = layout.compact;
+  const scrollRef = useRef<ScrollView>(null);
+  const handledRouteRef = useRef<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  return (
+    <>
+      <WorkbenchSession
+        key={scope}
+        {...props}
+        scrollRef={scrollRef}
+        handledRouteRef={handledRouteRef}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+      <WideModal
+        title={t("AutoWonder 设置")}
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        theme={theme}
+        maxWidth={760}
+      >
+        <SettingsPanel
+          theme={theme}
+          compact={compact}
+          showHeader={false}
+          onSaved={() => {
+            scrollRef.current?.scrollTo({ y: 0, animated: false });
+          }}
+        />
+      </WideModal>
+    </>
+  );
+}
+
+function WorkbenchSession({
   theme,
   layout,
   params,
   scope,
-}: PluginScreenProps & { scope: string }) {
+  scrollRef,
+  handledRouteRef,
+  onOpenSettings,
+}: PluginScreenProps & {
+  scope: string;
+  scrollRef: RefObject<ScrollView | null>;
+  handledRouteRef: RefObject<string | null>;
+  onOpenSettings: () => void;
+}) {
   const { t } = useI18n();
   const call = useRpc(callToolRpc);
   const listTools = useRpc(listToolsRpc);
   const queryClient = useQueryClient();
   const compact = layout.compact;
-  const scrollRef = useRef<ScrollView>(null);
   const openRequestRef = useRef(0);
-  const handledRouteRef = useRef<string | null>(null);
   const [active, setActive] = useState(() => resolveSectionParam(params?.section) ?? DEFAULT_SECTION);
   const [workspaceId, setWorkspaceId] = useState<number | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [detail, setDetail] = useState<DetailState | null>(null);
   const [detailRunner, setDetailRunner] = useState<{
     tool: ToolDescriptor;
@@ -158,20 +207,16 @@ function WorkbenchContent({
     .filter(Boolean)
     .join(" ");
   const fetchingCount = useIsFetching({ queryKey: ["aw", scope] });
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const projectsReadyRef = useRef(false);
+  projectsReadyRef.current = !projectsQuery.isLoading && !projectsQuery.isError;
 
-  function cancelPendingOpen() {
+  const cancelPendingOpen = useCallback(() => {
     openRequestRef.current += 1;
     setOpening(null);
     setOpenError(null);
-  }
-
-  useEffect(() => {
-    cancelPendingOpen();
-    setWorkspaceId(null);
-    setDetail(null);
-    setDetailRunner(null);
-    setDrilldown(null);
-  }, [scope]);
+  }, []);
 
   useEffect(() => {
     const section = resolveSectionParam(params?.section);
@@ -181,34 +226,47 @@ function WorkbenchContent({
     setDetail(null);
     setDetailRunner(null);
     setDrilldown(null);
-  }, [params?.section]);
+  }, [params?.section, cancelPendingOpen]);
 
   useEffect(() => {
     if (projectsQuery.isLoading || projectsQuery.isError) return;
     const stillValid =
       workspaceId !== null && projects.some((project) => asNumber(project.id) === workspaceId);
-    if (stillValid) return;
-    if (workspaceId !== null) {
+    if (!stillValid) {
       // The selected workspace disappeared or lost access: close anything bound to it.
+      if (workspaceId !== null) {
+        cancelPendingOpen();
+        setDetail(null);
+        setDetailRunner(null);
+        setDrilldown(null);
+      }
+      setWorkspaceId(projects.length > 0 ? (asNumber(projects[0]?.id) ?? null) : null);
+    }
+    if (opening && !isWorkspaceAvailable(projects, opening.workspaceId)) {
       cancelPendingOpen();
-      setDetail(null);
-      setDetailRunner(null);
-      setDrilldown(null);
+      setOpenError({
+        workspaceId: opening.workspaceId,
+        workitemId: opening.workitemId,
+        message: t("目标工作区不可用或无权限"),
+      });
     }
-    if (projects.length > 0) {
-      setWorkspaceId(asNumber(projects[0]?.id) ?? null);
-    } else {
-      setWorkspaceId(null);
-    }
-  }, [projects, workspaceId, projectsQuery.isLoading, projectsQuery.isError]);
+  }, [
+    projects,
+    workspaceId,
+    opening,
+    projectsQuery.isLoading,
+    projectsQuery.isError,
+    cancelPendingOpen,
+    t,
+  ]);
 
   const openWorkitemById = useCallback(
     async (targetWorkspaceId: number, workitemId: number) => {
       if (
-        !projectsQuery.isLoading &&
-        !isWorkspaceAvailable(projects, targetWorkspaceId)
+        projectsReadyRef.current &&
+        !isWorkspaceAvailable(projectsRef.current, targetWorkspaceId)
       ) {
-        setOpening(null);
+        cancelPendingOpen();
         setOpenError({
           workspaceId: targetWorkspaceId,
           workitemId,
@@ -228,6 +286,18 @@ function WorkbenchContent({
           throw new Error(response.contentText ?? t("工单加载失败"));
         }
         if (requestToken !== openRequestRef.current) return;
+        if (
+          projectsReadyRef.current &&
+          !isWorkspaceAvailable(projectsRef.current, targetWorkspaceId)
+        ) {
+          setOpening(null);
+          setOpenError({
+            workspaceId: targetWorkspaceId,
+            workitemId,
+            message: t("目标工作区不可用或无权限"),
+          });
+          return;
+        }
         setWorkspaceId(targetWorkspaceId);
         setActive("workitems");
         setDrilldown(null);
@@ -249,34 +319,33 @@ function WorkbenchContent({
         });
       }
     },
-    [call, projects, projectsQuery.isLoading, t],
+    [call, cancelPendingOpen, scrollRef, t],
   );
 
   useEffect(() => {
     if (projectsQuery.isLoading || projectsQuery.isError) return;
     const routeKey = boardRouteKey(params);
     if (!routeKey || handledRouteRef.current === routeKey) return;
+    const plan = planBoardRoute(params, projects, workspaceId);
+    if (plan.kind === "wait") return;
     handledRouteRef.current = routeKey;
-
-    const target = resolveBoardRoute(params, workspaceId);
-    const rawWorkitemId = params?.workitemId;
-    const rawWorkspaceId = params?.workspaceId;
-    if (target.workspaceId !== null && !isWorkspaceAvailable(projects, target.workspaceId)) {
-      if (target.workitemId !== null) {
+    cancelPendingOpen();
+    if (plan.kind === "invalid") {
+      if (plan.workitemId !== null) {
         setOpenError({
-          workspaceId: target.workspaceId,
-          workitemId: target.workitemId,
+          workspaceId: plan.workspaceId,
+          workitemId: plan.workitemId,
           message: t("目标工作区不可用或无权限"),
         });
       }
       return;
     }
-    if (target.workspaceId !== null && rawWorkspaceId !== undefined && rawWorkitemId === undefined) {
-      setWorkspaceId(target.workspaceId);
+    if (plan.kind === "select-workspace") {
+      setWorkspaceId(plan.workspaceId);
       return;
     }
-    if (target.workspaceId !== null && target.workitemId !== null) {
-      void openWorkitemById(target.workspaceId, target.workitemId);
+    if (plan.kind === "open") {
+      void openWorkitemById(plan.workspaceId, plan.workitemId);
     }
   }, [
     params,
@@ -284,7 +353,10 @@ function WorkbenchContent({
     projects,
     projectsQuery.isLoading,
     projectsQuery.isError,
+    handledRouteRef,
+    cancelPendingOpen,
     openWorkitemById,
+    t,
   ]);
 
   const closeDetail = useCallback(() => {
@@ -303,7 +375,7 @@ function WorkbenchContent({
       cancelPendingOpen();
       setDetail({ workspaceId, resource, item, decorateItem });
     },
-    [workspaceId],
+    [workspaceId, cancelPendingOpen],
   );
 
   const openWorkitemDetail = useCallback(
@@ -313,14 +385,17 @@ function WorkbenchContent({
     [openDetail],
   );
 
-  const navigate = useCallback((section: string, nextParams?: Record<string, string>) => {
-    cancelPendingOpen();
-    setDetail(null);
-    setDetailRunner(null);
-    setActive(section);
-    setDrilldown(nextParams ? { section, params: nextParams, nonce: Date.now() } : null);
-    scrollRef.current?.scrollTo({ y: 0, animated: false });
-  }, []);
+  const navigate = useCallback(
+    (section: string, nextParams?: Record<string, string>) => {
+      cancelPendingOpen();
+      setDetail(null);
+      setDetailRunner(null);
+      setActive(section);
+      setDrilldown(nextParams ? { section, params: nextParams, nonce: Date.now() } : null);
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    },
+    [cancelPendingOpen, scrollRef],
+  );
 
   function selectWorkspace(id: number) {
     cancelPendingOpen();
@@ -369,7 +444,7 @@ function WorkbenchContent({
         onSelectWorkspace={selectWorkspace}
         onRefresh={refreshAll}
         refreshing={fetchingCount > 0}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={onOpenSettings}
       >
         <ScrollView
           ref={scrollRef}
@@ -412,7 +487,7 @@ function WorkbenchContent({
               hint="请确认 MCP URL 对应的账号拥有 AutoWonder 工作区权限。"
               theme={theme}
               action={
-                <Button label="打开设置" theme={theme} onPress={() => setSettingsOpen(true)} />
+                <Button label="打开设置" theme={theme} onPress={onOpenSettings} />
               }
             />
           ) : null}
@@ -532,23 +607,6 @@ function WorkbenchContent({
           ) : null}
         </ScrollView>
       </WorkbenchShell>
-
-      <WideModal
-        title={t("AutoWonder 设置")}
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        theme={theme}
-        maxWidth={760}
-      >
-        <SettingsPanel
-          theme={theme}
-          compact={compact}
-          showHeader={false}
-          onSaved={() => {
-            scrollRef.current?.scrollTo({ y: 0, animated: false });
-          }}
-        />
-      </WideModal>
 
       {detail && detail.workspaceId === workspaceId ? (
         <EntityDetailModal

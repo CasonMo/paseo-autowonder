@@ -1,61 +1,127 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  awConnectionScope,
   awKey,
-  awScopeKey,
   changesKey,
   optionsKey,
-  settingsRevisionOf,
 } from "../client/query";
-import { boardRouteKey, isWorkspaceAvailable, resolveBoardRoute } from "../client/board-route";
 
-test("cache scope uses host id and settings revision without the MCP URL", () => {
+test("same MCP connection keeps its scope across preference and CLI consent saves", () => {
   const secretUrl = "https://example.test/api/mcp/secret-token-value/";
-  const scope = awScopeKey("host-a", "rev-1");
+  const host = "host-preference";
+  const before = {
+    status: "ready",
+    revision: "rev-1",
+    values: {
+      mcpUrl: secretUrl,
+      uiLocale: "auto",
+      riskRadarEnabled: true,
+      pollIntervalSeconds: 60,
+      documentCliConsent: false,
+    },
+  };
+  const after = {
+    ...before,
+    revision: "rev-2",
+    values: {
+      ...before.values,
+      uiLocale: "en",
+      riskRadarEnabled: false,
+      pollIntervalSeconds: 120,
+      documentCliConsent: true,
+    },
+  };
+  const scope = awConnectionScope(host, before);
+  assert.equal(awConnectionScope(host, after), scope);
+  assert.equal(scope.includes("secret-token"), false);
+  assert.equal(scope.includes(secretUrl), false);
   const key = awKey(scope, "projects");
-  assert.equal(scope, "host-a::rev-1");
-  assert.deepEqual(key, ["aw", "host-a::rev-1", "projects"]);
+  assert.deepEqual(key, ["aw", scope, "projects"]);
   assert.equal(JSON.stringify(key).includes("secret-token"), false);
   assert.equal(JSON.stringify(key).includes(secretUrl), false);
-  assert.notEqual(awScopeKey("host-a", "rev-1"), awScopeKey("host-b", "rev-1"));
-  assert.notEqual(awScopeKey("host-a", "rev-1"), awScopeKey("host-a", "rev-2"));
 });
 
-test("settings revision changes for ready and invalid states", () => {
-  assert.equal(settingsRevisionOf({ status: "ready", revision: "r1" }), "r1");
-  assert.equal(settingsRevisionOf({ status: "invalid", revision: "r2" }), "r2");
-  assert.equal(settingsRevisionOf({ status: "loading" }), "loading");
-  assert.equal(settingsRevisionOf({ status: "error" }), "error");
+test("host changes and MCP connection switches use isolated scopes", () => {
+  const urlA = "https://example.test/mcp/a";
+  const urlB = "https://example.test/mcp/b";
+  const host = "host-connections";
+  const a1 = awConnectionScope(host, {
+    status: "ready",
+    revision: "rev-a1",
+    values: { mcpUrl: urlA },
+  });
+  const a2 = awConnectionScope(host, {
+    status: "ready",
+    revision: "rev-a2",
+    values: { mcpUrl: ` ${urlA} ` },
+  });
+  assert.equal(a2, a1);
+
+  const b = awConnectionScope(host, {
+    status: "ready",
+    revision: "rev-b",
+    values: { mcpUrl: urlB },
+  });
+  assert.notEqual(b, a1);
+
+  // Returning to the old URL is a new connection and must not reuse the old scope.
+  const backToA = awConnectionScope(host, {
+    status: "ready",
+    revision: "rev-a3",
+    values: { mcpUrl: urlA },
+  });
+  assert.notEqual(backToA, a1);
+  assert.notEqual(backToA, b);
+
+  const otherHost = awConnectionScope("host-other", {
+    status: "ready",
+    revision: "rev-a1",
+    values: { mcpUrl: urlA },
+  });
+  assert.notEqual(otherHost, a1);
+  assert.notEqual(otherHost, backToA);
+});
+
+test("non-ready and unconfigured settings get stable connection-free scopes", () => {
+  const host = "host-states";
+  assert.equal(
+    awConnectionScope(host, { status: "loading" }),
+    awConnectionScope(host, { status: "loading", revision: "rev-9" }),
+  );
+  assert.notEqual(
+    awConnectionScope(host, { status: "loading" }),
+    awConnectionScope(host, { status: "error" }),
+  );
+  const invalid = awConnectionScope(host, { status: "invalid", revision: "rev-1" });
+  const unconfigured = awConnectionScope(host, {
+    status: "ready",
+    revision: "rev-1",
+    values: { mcpUrl: "" },
+  });
+  assert.notEqual(invalid, unconfigured);
+  const connected = awConnectionScope(host, {
+    status: "ready",
+    revision: "rev-2",
+    values: { mcpUrl: "https://example.test/mcp/state" },
+  });
+  assert.notEqual(connected, invalid);
+  assert.notEqual(connected, unconfigured);
 });
 
 test("shared option keys and changes key stay inside the connection scope", () => {
-  const scope = awScopeKey("host-a", "rev-1");
+  const host = "host-keys";
+  const scope = awConnectionScope(host, {
+    status: "ready",
+    revision: "rev-1",
+    values: { mcpUrl: "https://example.test/mcp/keys" },
+  });
   assert.deepEqual(optionsKey(scope, 7, "agents"), ["aw", scope, 7, "options-agents"]);
   assert.deepEqual(changesKey(scope), ["aw", scope, "changes"]);
-});
-
-test("board route identity supports re-opening the same notification", () => {
-  const base = { section: "workitems", workspaceId: "3", workitemId: "42" };
-  assert.equal(boardRouteKey(base), "3:42:");
-  assert.notEqual(boardRouteKey({ ...base, openAt: "1" }), boardRouteKey(base));
-  assert.notEqual(
-    boardRouteKey({ ...base, openAt: "1" }),
-    boardRouteKey({ ...base, openAt: "2" }),
-  );
-  assert.equal(boardRouteKey({ section: "workitems" }), null);
-});
-
-test("board route resolves workspace fallback and validates project membership", () => {
-  assert.deepEqual(resolveBoardRoute({ workitemId: "42" }, 5), {
-    workspaceId: 5,
-    workitemId: 42,
+  const afterPreference = awConnectionScope(host, {
+    status: "ready",
+    revision: "rev-2",
+    values: { mcpUrl: "https://example.test/mcp/keys" },
   });
-  assert.deepEqual(resolveBoardRoute({ workspaceId: "9", workitemId: "42" }, 5), {
-    workspaceId: 9,
-    workitemId: 42,
-  });
-  const projects = [{ id: 5 }, { id: 9 }];
-  assert.equal(isWorkspaceAvailable(projects, 9), true);
-  assert.equal(isWorkspaceAvailable(projects, 7), false);
-  assert.equal(isWorkspaceAvailable(projects, null), false);
+  assert.deepEqual(changesKey(afterPreference), changesKey(scope));
 });

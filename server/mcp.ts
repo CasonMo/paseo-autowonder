@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ToolDescriptor } from "../shared/contracts";
 
 const CLIENT_NAME = "paseo-autowonder-workbench";
@@ -5,6 +6,7 @@ const CLIENT_VERSION = "1.0.0";
 export const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_TOOL_PAGES = 50;
+const MAX_SESSION_CACHE = 8;
 
 interface SessionInfo {
   sessionId?: string;
@@ -124,6 +126,10 @@ function normalizeTool(value: unknown): ToolDescriptor | null {
   };
 }
 
+function connectionCacheKey(url: string): string {
+  return createHash("sha256").update(url).digest("hex");
+}
+
 function sanitizeUnknownForConnection(value: unknown, url: string): unknown {
   if (typeof value === "string") return redactConnectionSecrets(value, url);
   if (Array.isArray(value)) {
@@ -231,6 +237,16 @@ export function createMcpClient(options: McpClientOptions = {}): McpClient {
     return requestId;
   }
 
+  function rememberSession(key: string, session: SessionInfo): void {
+    sessions.delete(key);
+    sessions.set(key, session);
+    while (sessions.size > MAX_SESSION_CACHE) {
+      const oldest = sessions.keys().next().value;
+      if (oldest === undefined) break;
+      sessions.delete(oldest);
+    }
+  }
+
   async function post(
     url: string,
     body: unknown,
@@ -331,19 +347,20 @@ export function createMcpClient(options: McpClientOptions = {}): McpClient {
     } catch {
       // Some stateless MCP servers reject the notification; the request below still decides.
     }
-    sessions.set(url, session);
+    rememberSession(connectionCacheKey(url), session);
     return session;
   }
 
   async function openSession(url: string): Promise<SessionInfo> {
-    const cached = sessions.get(url);
+    const key = connectionCacheKey(url);
+    const cached = sessions.get(key);
     if (cached) return cached;
-    const pending = pendingSessions.get(url);
+    const pending = pendingSessions.get(key);
     if (pending) return pending;
     const created = initializeSession(url).finally(() => {
-      if (pendingSessions.get(url) === created) pendingSessions.delete(url);
+      if (pendingSessions.get(key) === created) pendingSessions.delete(key);
     });
-    pendingSessions.set(url, created);
+    pendingSessions.set(key, created);
     return created;
   }
 
@@ -372,9 +389,10 @@ export function createMcpClient(options: McpClientOptions = {}): McpClient {
     const nextSession: SessionInfo = sessionId
       ? { ...session, sessionId }
       : session;
-    const current = sessions.get(url);
+    const key = connectionCacheKey(url);
+    const current = sessions.get(key);
     if (current === session || (current && current.sessionId === session.sessionId)) {
-      sessions.set(url, nextSession);
+      rememberSession(key, nextSession);
     }
     return { result: json.result, session: nextSession };
   }
@@ -392,9 +410,10 @@ export function createMcpClient(options: McpClientOptions = {}): McpClient {
       if (!(error instanceof McpHttpError) || (error.status !== 400 && error.status !== 404)) {
         throw error;
       }
-      const current = sessions.get(url);
+      const key = connectionCacheKey(url);
+      const current = sessions.get(key);
       if (current === session || current?.sessionId === session.sessionId) {
-        sessions.delete(url);
+        sessions.delete(key);
       }
       if (!requestOptions.replayable) {
         // Never replay a write or tool call implicitly; the user decides whether to retry.

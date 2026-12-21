@@ -28,7 +28,7 @@ AutoWonder 工作台把 AutoWonder 带进 Paseo，覆盖工单、数字员工、
 
 插件只向配置的 AutoWonder MCP 地址发送请求。变化轮询使用 MCP 的 `COMMENTED` 范围，只为我参与的工单产生通知。用户允许文档下载后，插件会从 npm 下载并运行 AutoWonder CLI 完成该次操作；文本预览复用同一 CLI 下载链路，在本地读取内容并在插件内渲染，不会把文档公开分享。插件不上报遥测，也不访问其他服务。
 
-本地写入只发生在 `~/.paseo/plugin-data/autowonder-workbench/`。通知存储最多保留 14 天或 500 条工单变化摘要，包含工单 id、标题、状态、处理人、变化类型和时间，不复制工单正文。下载的文档保存在该目录，直到用户自行清理。MCP URL 和 token 保留在 daemon 的插件设置中。查询缓存作用域使用 Paseo host id 与设置 revision，不使用 MCP URL。
+本地写入只发生在 `~/.paseo/plugin-data/autowonder-workbench/`。通知存储最多保留 14 天或 500 条工单变化摘要，包含工单 id、标题、状态、处理人、变化类型和时间，不复制工单正文。下载的文档保存在该目录，直到用户自行清理。MCP URL 和 token 保留在 daemon 的插件设置中。查询缓存作用域使用 Paseo host id 与当前 MCP 连接（不透明 revision 标记），不使用 MCP URL 或自制 URL 指纹。只有主机或 MCP 连接实际变化才重置工作区、路由、表单与详情；界面语言、风险雷达、轮询和 CLI 授权等偏好保存保持作用域，保留讨论草稿与首次文档预览。内存中每个 host 只保留当前连接 URL 用于变化检测，MCP 会话缓存使用哈希键并限制数量。
 
 ## 限制
 

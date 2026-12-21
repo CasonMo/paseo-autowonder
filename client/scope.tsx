@@ -3,7 +3,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { awKey } from "./query";
 
 export interface AwScopeValue {
-  /** Opaque cache scope derived from host id and settings revision. */
+  /** Opaque cache scope derived from host id and the active MCP connection. */
   readonly scope: string;
   /** Active AutoWonder workspace, or null while loading/unselected. */
   readonly workspaceId: number | null;

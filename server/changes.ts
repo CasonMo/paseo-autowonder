@@ -233,6 +233,8 @@ export class ChangeTracker {
 
   stop(): void {
     this.generation += 1;
+    this.url = "";
+    this.urlHash = "";
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;

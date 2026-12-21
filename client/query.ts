@@ -1,15 +1,51 @@
 import { useEffect, useState } from "react";
 
 /**
- * Builds a cache scope from the Paseo host id and the settings revision.
- * Paseo shares one query client across hosts and surfaces, so this keeps
- * sidebar, popover, screen, and settings data isolated without ever putting
- * the configured MCP URL (which normally contains a token) in a query key.
+ * Paseo shares one query client across hosts and surfaces. A cache scope is
+ * therefore isolated per Paseo host and active MCP connection, while ordinary
+ * preference saves (locale, radar, polling, CLI consent, web URL) keep the
+ * scope stable so the workbench does not reset or refetch unrelated data.
+ *
+ * Only the current MCP URL per host is kept in memory for change detection;
+ * switching connections replaces it, so historical URLs are not retained.
+ * Scopes and query keys carry an opaque settings revision captured when the
+ * connection was established: neither the URL nor a derived URL fingerprint
+ * ever enters a query key.
  */
-export function awScopeKey(hostId: string, settingsRevision: string): string {
+export interface ConnectionSettingsLike {
+  status: string;
+  revision?: string;
+  values?: { mcpUrl?: string };
+}
+
+interface CurrentConnection {
+  url: string;
+  scope: string;
+}
+
+const currentConnections = new Map<string, CurrentConnection>();
+
+export function awConnectionScope(
+  hostId: string,
+  settings: ConnectionSettingsLike,
+): string {
   const host = hostId.trim() || "host";
-  const revision = settingsRevision.trim() || "pending";
-  return `${host}::${revision}`;
+  if (settings.status !== "ready") {
+    currentConnections.delete(host);
+    return `${host}::state:${settings.status}`;
+  }
+  const url = (settings.values?.mcpUrl ?? "").trim();
+  if (!url) {
+    currentConnections.delete(host);
+    return `${host}::state:unconfigured`;
+  }
+  const revision = (settings.revision ?? "").trim();
+  if (!revision) return `${host}::state:pending`;
+  const existing = currentConnections.get(host);
+  if (existing && existing.url === url) return existing.scope;
+  const scope = `${host}::conn:${revision}`;
+  currentConnections.set(host, { url, scope });
+  return scope;
 }
 
 export type AwQueryKey = readonly ["aw", string, ...unknown[]];
@@ -31,18 +67,6 @@ export function optionsKey(
   kind: OptionListKind,
 ): AwQueryKey {
   return awKey(scope, workspaceId, `options-${kind}`);
-}
-
-export interface SettingsRevisionLike {
-  status: string;
-  revision?: string;
-}
-
-export function settingsRevisionOf(settings: SettingsRevisionLike): string {
-  if (settings.status === "ready" || settings.status === "invalid") {
-    return settings.revision ?? "pending";
-  }
-  return settings.status;
 }
 
 export function useDebouncedValue<T>(value: T, delayMs = 300): T {

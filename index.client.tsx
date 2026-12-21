@@ -9,7 +9,7 @@ import { BOARD_SCREEN, SETTINGS_SCREEN } from "./client/constants";
 import { AUTO_WONDER_ICON_SVG, AutoWonderMark } from "./client/icons";
 import { AutoWonderSettingsScreen } from "./client/SettingsScreen";
 import { I18nProvider, preferenceFromSettings, setHostLocale } from "./client/i18n";
-import { awScopeKey, settingsRevisionOf } from "./client/query";
+import { awConnectionScope } from "./client/query";
 
 function AutoWonderItemContent({
   host,
@@ -43,7 +43,7 @@ function AutoWonderItem(props: PluginSidebarItemProps) {
   const settings = useSettings(autowonderSettings);
   const preference =
     settings.status === "ready" ? preferenceFromSettings(settings.values) : "auto";
-  const scope = awScopeKey(props.host.id, settingsRevisionOf(settings));
+  const scope = awConnectionScope(props.host.id, settings);
   return (
     <I18nProvider preference={preference}>
       <AutoWonderItemContent {...props} scope={scope} />

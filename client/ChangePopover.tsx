@@ -15,7 +15,7 @@ import {
 import { Button, Divider, Row, textStyle } from "./components";
 import { BOARD_SCREEN } from "./constants";
 import { useChanges } from "./changes";
-import { awScopeKey, changesKey, settingsRevisionOf } from "./query";
+import { awConnectionScope, changesKey } from "./query";
 import { errorMessage, formatDateTime } from "./lib";
 import { I18nProvider, preferenceFromSettings, useI18n } from "./i18n";
 
@@ -296,7 +296,7 @@ export function ChangePopover(props: PluginPopoverProps) {
   const settings = useSettings(autowonderSettings);
   const preference =
     settings.status === "ready" ? preferenceFromSettings(settings.values) : "auto";
-  const scope = awScopeKey(props.host.id, settingsRevisionOf(settings));
+  const scope = awConnectionScope(props.host.id, settings);
   return (
     <I18nProvider preference={preference}>
       <ChangePopoverContent {...props} scope={scope} />
