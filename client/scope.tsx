@@ -5,21 +5,28 @@ import { awKey } from "./query";
 export interface AwScopeValue {
   /** Opaque cache scope derived from host id and the active MCP connection. */
   readonly scope: string;
+  /** Paseo host this surface belongs to. */
+  readonly hostId: string;
   /** Active AutoWonder workspace, or null while loading/unselected. */
   readonly workspaceId: number | null;
 }
 
 const AwScopeContext = createContext<AwScopeValue>({
   scope: "host::pending",
+  hostId: "",
   workspaceId: null,
 });
 
 export function AwScopeProvider({
   scope,
+  hostId,
   workspaceId,
   children,
 }: AwScopeValue & { children: ReactNode }) {
-  const value = useMemo<AwScopeValue>(() => ({ scope, workspaceId }), [scope, workspaceId]);
+  const value = useMemo<AwScopeValue>(
+    () => ({ scope, hostId, workspaceId }),
+    [scope, hostId, workspaceId],
+  );
   return <AwScopeContext.Provider value={value}>{children}</AwScopeContext.Provider>;
 }
 

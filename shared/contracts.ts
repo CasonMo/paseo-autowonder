@@ -1,5 +1,6 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { isSectionId } from "./navigation";
 
 export const WORKITEM_STATUS_CATEGORIES = [
   "NEW",
@@ -12,6 +13,39 @@ export const WORKITEM_STATUS_CATEGORIES = [
 export const WORKITEMS_PER_STATUS = 100;
 
 export type WorkitemStatusCategory = (typeof WORKITEM_STATUS_CATEGORIES)[number];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** One valid remembered location. Unknown sections are rejected individually. */
+export const navigationMemoryEntrySchema = z.object({
+  workspaceId: z.number().int().positive(),
+  section: z.string().refine((value) => isSectionId(value), {
+    message: "Unknown navigation section",
+  }),
+});
+
+function sanitizeNavigationMemory(value: unknown): Record<string, unknown> {
+  if (!isRecord(value)) return {};
+  const next: Record<string, unknown> = {};
+  for (const [connectionKey, raw] of Object.entries(value)) {
+    if (!connectionKey || connectionKey.length > 256) continue;
+    const parsed = navigationMemoryEntrySchema.safeParse(raw);
+    if (parsed.success) next[connectionKey] = parsed.data;
+  }
+  return next;
+}
+
+/**
+ * Hidden, host-scoped navigation memory keyed by an opaque connection
+ * identifier. Malformed entries are dropped individually so one corrupt value
+ * never invalidates the whole settings document.
+ */
+export const navigationMemorySchema = z.preprocess(
+  (value) => sanitizeNavigationMemory(value),
+  z.record(z.string(), navigationMemoryEntrySchema),
+);
 
 export const autowonderSettingsSchema = z.object({
   /** AutoWonder 的 MCP HTTP 地址，通常包含个人访问 token。 */
@@ -26,33 +60,45 @@ export const autowonderSettingsSchema = z.object({
   documentCliConsent: z.boolean().default(false),
   /** auto 跟随 Paseo；也可固定为 English 或简体中文。 */
   uiLocale: z.enum(["auto", "zh-CN", "en"]).default("auto"),
+  /** 按连接隔离的最近页面与工作区，不包含工单、弹窗或连接明文。 */
+  navigationMemory: navigationMemorySchema,
 });
 
 export type AutoWonderSettingsValues = z.infer<typeof autowonderSettingsSchema>;
 
+export function migrateAutoWonderSettings(
+  values: unknown,
+  fromVersion: number,
+): Record<string, unknown> {
+  const previous = (values ?? {}) as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...previous };
+  if (fromVersion < 5) {
+    next.webBaseUrl = typeof previous.webBaseUrl === "string" ? previous.webBaseUrl : "";
+    next.pollIntervalSeconds =
+      typeof previous.pollIntervalSeconds === "number" ? previous.pollIntervalSeconds : 60;
+    next.riskRadarEnabled =
+      typeof previous.riskRadarEnabled === "boolean" ? previous.riskRadarEnabled : true;
+    next.documentCliConsent =
+      typeof previous.documentCliConsent === "boolean" ? previous.documentCliConsent : false;
+    next.uiLocale =
+      previous.uiLocale === "zh-CN" || previous.uiLocale === "en" || previous.uiLocale === "auto"
+        ? previous.uiLocale
+        : "auto";
+  }
+  if (fromVersion < 6) {
+    next.navigationMemory = isRecord(previous.navigationMemory)
+      ? previous.navigationMemory
+      : {};
+  }
+  return next;
+}
+
 export const autowonderSettings = defineSettings({
   id: "autowonder-workbench-config",
   scope: "host",
-  version: 5,
+  version: 6,
   schema: autowonderSettingsSchema,
-  migrate: (values, fromVersion) => {
-    const previous = (values ?? {}) as Record<string, unknown>;
-    if (fromVersion >= 5) return previous;
-    return {
-      ...previous,
-      webBaseUrl: typeof previous.webBaseUrl === "string" ? previous.webBaseUrl : "",
-      pollIntervalSeconds:
-        typeof previous.pollIntervalSeconds === "number" ? previous.pollIntervalSeconds : 60,
-      riskRadarEnabled:
-        typeof previous.riskRadarEnabled === "boolean" ? previous.riskRadarEnabled : true,
-      documentCliConsent:
-        typeof previous.documentCliConsent === "boolean" ? previous.documentCliConsent : false,
-      uiLocale:
-        previous.uiLocale === "zh-CN" || previous.uiLocale === "en" || previous.uiLocale === "auto"
-          ? previous.uiLocale
-          : "auto",
-    };
-  },
+  migrate: migrateAutoWonderSettings,
 });
 
 export const toolDescriptorSchema = z.object({
@@ -160,6 +206,36 @@ export const refreshChangesRpc = defineRpc({
   name: "autowonder.refresh_changes",
   input: z.object({}),
   output: changeStateSchema,
+});
+
+/**
+ * Resolves an opaque, stable connection identifier for navigation memory.
+ * The daemon hashes the trimmed active MCP URL with the host id and verifies
+ * the caller observed the same settings revision, so the client never stores
+ * or derives URL material itself.
+ */
+export const connectionKeyRpc = defineRpc({
+  name: "autowonder.connection_key",
+  input: z.object({
+    hostId: z.string().default(""),
+    revision: z.string().default(""),
+  }),
+  output: z.discriminatedUnion("status", [
+    z.object({
+      status: z.literal("ready"),
+      revision: z.string(),
+      key: z.string().min(1),
+      memory: navigationMemoryEntrySchema.nullable(),
+    }),
+    z.object({
+      status: z.literal("stale"),
+      revision: z.string(),
+    }),
+    z.object({
+      status: z.literal("unconfigured"),
+      revision: z.string(),
+    }),
+  ]),
 });
 
 const downloadedDocumentSchema = z.object({

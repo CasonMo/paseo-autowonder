@@ -14,6 +14,7 @@ Paseo 插件，用一套 MCP 配置管理 AutoWonder。
 - 数字员工、小队、执行器、SDLC、状态模版、仓库/Repo Map、能力/能力分类、记忆与文档：统一列表筛选、空/错状态、分页声明与超长信息折叠；支持员工版本筛选、小队成员/执行器筛选、平台技能搜索、SDLC 步骤折叠、状态模版快速查找等专属交互。
 - 全部工具：动态读取 MCP `tools/list`（支持游标分页），按 JSON Schema 生成表单与原始 JSON 编辑；表单和 JSON 使用同一套必填/类型校验，整数拒绝小数，来回切换保留预填、未知字段和可空值；防重复提交，危险动作确认在修改参数或提交后自动撤销；错误保留输入。
 - 统一请求与缓存：查询作用域按 Paseo host id 与当前 MCP 连接隔离，仅实际连接或主机变化才重置工作区、路由、表单与详情；语言、雷达、轮询、CLI 授权等偏好保存保留当前工作区、讨论草稿和首次文档预览。URL 不进入 queryKey 或日志，内存仅保留每 host 当前连接；子页操作只刷新当前工作区范围。
+- 导航记忆：按 Paseo host 与 MCP 连接记住最近工作区和导航页，离开重进、插件重载、重启 Paseo 后自动恢复，设置页不新增可见项。连接标识由服务端从 host id 与 trim 后的当前 MCP URL 生成稳定哈希，设置中只保存该不透明键与 `workspaceId`/`section`，不保存 URL、token、具体工单或弹窗。显式合法深链逐字段优先，工单深链用已恢复的工作区打开；记忆工作区失效或无权限时回退首个有效工作区并改写；加载、空、错误、深链未决时不覆盖记忆。快速切换同一连接会串行并合并为最后一次选择，乐观 revision 冲突时读取最新设置合并且有限重试；设置页只提交改动字段，隐藏记忆写入不会重置未保存草稿、文档预览、轮询或查询。
 - 设置：分为连接、网页地址、工单变化通知、文档与 CLI、界面等分区，提供可重试的连接测试与状态反馈，以及显式 CLI 授权、界面语言切换。
 - 安全：executor token、CLI token、数字员工环境变量等敏感结果默认打码；资源详情的原始 JSON 同样经过打码处理。
 - 界面语言：简体中文和英文，默认跟随 Paseo，也可在插件设置中切换。
@@ -36,9 +37,10 @@ paseo plugin logs autowonder-workbench
 - `index.client.tsx`：注册工作台入口、侧栏项、设置页、Command Center 项和 `/aw` 命令。
 - `client/BoardScreen.tsx`、`client/shell/`：导航壳、工作区切换、页面/详情管理与响应式布局。
 - `client/query.ts`、`client/scope.tsx`：连接/工作区缓存作用域与限域刷新。
+- `client/navigation-memory.ts`、`client/settings-sync.ts`、`client/settings-draft.ts`：导航记忆模型、并发设置写队列与设置草稿差分。
 - `client/workitems/`、`client/resource/`、`client/tooling/`：工单模型与视图、通用资源列表/详情、工具 Schema 与校验。
 - `client/components.tsx`、`client/WideModal.tsx`：共用控件与窄屏全屏详情容器。
 - `server/mcp.ts`：MCP Streamable HTTP 客户端，支持 JSON/SSE、并发初始化去重、工具分页、超时、错误脱敏与写请求不隐式重放。
-- `server/changes.ts`、`server/notification-store.ts`：只读轮询、连接切换竞态保护与本地通知持久化。
+- `server/changes.ts`、`server/notification-store.ts`、`server/navigation-key.ts`：只读轮询、连接切换竞态保护、本地通知持久化与导航连接标识。
 - `shared/contracts.ts`：设置与 RPC 契约。
 - `assets/icon.png`：插件图标。

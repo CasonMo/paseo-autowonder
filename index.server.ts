@@ -5,6 +5,7 @@ import {
   autowonderSettings,
   callToolRpc,
   changesRpc,
+  connectionKeyRpc,
   downloadWorkitemDocumentRpc,
   listToolsRpc,
   pingRpc,
@@ -14,6 +15,7 @@ import {
 } from "./shared/contracts";
 import { callTool, listTools } from "./server/mcp";
 import { ChangeTracker } from "./server/changes";
+import { resolveConnectionKeyResponse } from "./server/navigation-key";
 import {
   downloadWorkitemDocument,
   previewWorkitemDocument,
@@ -80,6 +82,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(ackChangesRpc, () => changes.ack());
   server.handle(ackChangeRpc, ({ key }) => changes.ackOne(key));
   server.handle(refreshChangesRpc, () => changes.refresh());
+  server.handle(connectionKeyRpc, async ({ hostId, revision }) => {
+    const state = await settings.read();
+    return resolveConnectionKeyResponse(hostId, revision, state);
+  });
   server.handle(
     downloadWorkitemDocumentRpc,
     async ({ workspaceId, workitemId, fileName }) => {

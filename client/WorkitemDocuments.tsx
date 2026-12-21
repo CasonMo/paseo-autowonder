@@ -2,7 +2,7 @@ import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { copyText, Modal, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { View, type TextStyle } from "react-native";
 import { Text } from "./Text";
 import { useI18n } from "./i18n";
@@ -30,6 +30,11 @@ import {
 } from "./lib";
 import { awKey } from "./query";
 import { useAwScope } from "./scope";
+import { useHostSettingsWriter } from "./useHostSettings";
+import {
+  connectionMatches,
+  documentConsentPatchForConnection,
+} from "./connection-guard";
 
 interface DownloadedDocument {
   id?: number;
@@ -82,13 +87,50 @@ export function WorkitemDocuments({
   const preview = useRpc(previewWorkitemDocumentRpc);
   const settings = useSettings(autowonderSettings);
   const toast = useToast();
-  const { scope } = useAwScope();
+  const { scope, hostId } = useAwScope();
+  const { savePatch } = useHostSettingsWriter(hostId);
   const [busy, setBusy] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [consentOpen, setConsentOpen] = useState(false);
   const [downloaded, setDownloaded] = useState<DownloadedDocument[]>([]);
   const [previewState, setPreviewState] = useState<PreviewState | null>(null);
   const [deleteId, setDeleteId] = useState<number | null>(null);
+  const activeRef = useRef(true);
+  const consentInFlightRef = useRef(false);
+  const currentMcpUrl = settings.status === "ready" ? settings.values.mcpUrl.trim() : "";
+  const connectionRef = useRef({
+    hostId,
+    scope,
+    mcpUrl: currentMcpUrl,
+    ready: settings.status === "ready",
+  });
+  connectionRef.current = {
+    hostId,
+    scope,
+    mcpUrl: currentMcpUrl,
+    ready: settings.status === "ready",
+  };
+  const consentConnectionRef = useRef<{
+    hostId: string;
+    scope: string;
+    mcpUrl: string;
+  } | null>(null);
+
+  useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+    };
+  }, []);
+
+  function openConsent(action: PendingAction) {
+    const current = connectionRef.current;
+    consentConnectionRef.current = current.ready
+      ? { hostId: current.hostId, scope: current.scope, mcpUrl: current.mcpUrl }
+      : null;
+    setPending(action);
+    setConsentOpen(true);
+  }
 
   const documentsQuery = useQuery({
     queryKey: awKey(scope, workspaceId, "workitem-documents", workitemId),
@@ -112,8 +154,7 @@ export function WorkitemDocuments({
     try {
       const response = await download({ workspaceId, workitemId, fileName });
       if (response.needsConsent && !allowConsent) {
-        setPending({ fileName, mode: "download" });
-        setConsentOpen(true);
+        if (activeRef.current) openConsent({ fileName, mode: "download" });
         return;
       }
       if (!response.ok) {
@@ -136,8 +177,7 @@ export function WorkitemDocuments({
 
   function requestDownload(fileName?: string) {
     if (!consented) {
-      setPending({ fileName, mode: "download" });
-      setConsentOpen(true);
+      openConsent({ fileName, mode: "download" });
       return;
     }
     void runDownload(fileName);
@@ -149,8 +189,7 @@ export function WorkitemDocuments({
     try {
       const response = await preview({ workspaceId, workitemId, fileName });
       if (response.needsConsent && !allowConsent) {
-        setPending({ fileName, mode: "preview" });
-        setConsentOpen(true);
+        if (activeRef.current) openConsent({ fileName, mode: "preview" });
         return;
       }
       if (!response.ok) {
@@ -171,35 +210,72 @@ export function WorkitemDocuments({
 
   function requestPreview(fileName: string) {
     if (!consented) {
-      setPending({ fileName, mode: "preview" });
-      setConsentOpen(true);
+      openConsent({ fileName, mode: "preview" });
       return;
     }
     void runPreview(fileName);
   }
 
   async function confirmConsent() {
+    if (busy !== null || consentInFlightRef.current) return;
     if (settings.status !== "ready") {
       toast.error(t("配置尚未加载完成"));
       return;
     }
-    const saved = await settings.save(
-      { ...settings.values, documentCliConsent: true },
-      settings.revision,
-    );
-    if (!saved) {
-      toast.error(settings.saveError ?? t("保存授权失败"));
+    const expected = consentConnectionRef.current;
+    if (!expected || !connectionMatches(connectionRef.current, expected)) {
+      toast.error(t("连接已变更，请重新发起文档操作"));
+      setConsentOpen(false);
+      setPending(null);
       return;
     }
     const action = pending;
-    setConsentOpen(false);
-    setPending(null);
-    if (action) {
-      if (action.mode === "preview" && action.fileName) {
-        await runPreview(action.fileName, true);
-      } else {
-        await runDownload(action.fileName, true);
+    consentInFlightRef.current = true;
+    setBusy("consent");
+    try {
+      const outcome = await savePatch({
+        base: { revision: settings.revision, values: settings.values },
+        patch: documentConsentPatchForConnection(expected.mcpUrl),
+      });
+      if (!activeRef.current) return;
+      if (!outcome.ok) {
+        toast.error(outcome.error ?? t("保存授权失败"));
+        return;
       }
+      if (outcome.skipped) {
+        toast.error(t("连接已变更，请重新发起文档操作"));
+        setConsentOpen(false);
+        setPending(null);
+        return;
+      }
+      const savedUrl =
+        outcome.values && typeof outcome.values.mcpUrl === "string"
+          ? outcome.values.mcpUrl.trim()
+          : "";
+      if (
+        savedUrl !== expected.mcpUrl ||
+        !connectionMatches(connectionRef.current, expected)
+      ) {
+        toast.error(t("连接已变更，请重新发起文档操作"));
+        setConsentOpen(false);
+        setPending(null);
+        return;
+      }
+      setConsentOpen(false);
+      setPending(null);
+      setBusy(null);
+      if (action) {
+        if (action.mode === "preview" && action.fileName) {
+          await runPreview(action.fileName, true);
+        } else {
+          await runDownload(action.fileName, true);
+        }
+      }
+    } catch (error) {
+      if (activeRef.current) toast.error(errorMessage(error));
+    } finally {
+      consentInFlightRef.current = false;
+      if (activeRef.current) setBusy(null);
     }
   }
 

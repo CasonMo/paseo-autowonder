@@ -436,6 +436,11 @@ const en: Record<string, string> = {
   "读取工作区状态…": "Loading workspace status…",
   "运行中的定时任务": "Active scheduled tasks",
   "配置尚未加载完成": "Settings are still loading",
+  "配置数据无效": "Invalid settings data",
+  "读取连接记忆…": "Loading navigation memory…",
+  "没有需要保存的更改": "No changes to save",
+  "连接已变更，请重新发起文档操作":
+    "Connection changed. Please restart the document action.",
   "（可能还有更多）": " (more may exist)",
   "，可搜索缩小范围": ", search to narrow results",
   "可选，留空表示不传": "Optional; leave empty to omit",

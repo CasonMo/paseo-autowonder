@@ -13,8 +13,10 @@ import { ScrollView, View } from "react-native";
 import {
   autowonderSettings,
   callToolRpc,
+  connectionKeyRpc,
   listToolsRpc,
   WORKITEM_STATUS_CATEGORIES,
+  type AutoWonderSettingsValues,
   type ToolDescriptor,
 } from "../shared/contracts";
 import { AllTools } from "./AllTools";
@@ -37,10 +39,24 @@ import { allResources, workitemResource } from "./resources";
 import { Button, Empty, ErrorBox, Loading } from "./components";
 import { useI18n } from "./i18n";
 import { asNumber, asRecord, errorMessage, listItems, withAssigneeLabel } from "./lib";
-import { DEFAULT_SECTION, resolveSectionParam } from "./navigation";
+import { resolveSectionParam } from "./navigation";
 import { boardRouteKey, isWorkspaceAvailable, planBoardRoute } from "./board-route";
+import {
+  chooseInitialNavigationMemory,
+  navigationEntriesEqual,
+  planInitialWorkspace,
+  planWorkspaceFallback,
+  readNavigationMemoryEntry,
+  resolveInitialSection,
+  type NavigationMemoryEntry,
+} from "./navigation-memory";
 import { awConnectionScope, awKey } from "./query";
 import { AwScopeProvider } from "./scope";
+import {
+  pendingNavigationEntry,
+  type SettingsSnapshot,
+} from "./settings-sync";
+import { useHostSettingsWriter } from "./useHostSettings";
 
 interface DetailState {
   workspaceId: number;
@@ -61,6 +77,7 @@ function isStatusFilter(value: string | undefined): value is StatusFilter {
 
 const RISK_VALUES = new Set(["stuck", "pending", "failed", "scheduled", "stale"]);
 const MINE_VALUES = new Set(["all", "pending", "created", "assigned", "watched", "commented"]);
+const EMPTY_PARAMS: Record<string, string> = {};
 
 export function BoardScreen(props: PluginScreenProps) {
   const { t } = useI18n();
@@ -90,7 +107,7 @@ export function BoardScreen(props: PluginScreenProps) {
         style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
         contentContainerStyle={{ padding: compact ? 16 : 24, paddingBottom: 40 }}
       >
-        <SettingsPanel theme={theme} compact={compact} />
+        <SettingsPanel theme={theme} compact={compact} hostId={props.host.id} />
       </ScrollView>
     );
   }
@@ -102,30 +119,86 @@ export function BoardScreen(props: PluginScreenProps) {
         style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
         contentContainerStyle={{ padding: compact ? 16 : 24, paddingBottom: 40 }}
       >
-        <SettingsPanel theme={theme} compact={compact} />
+        <SettingsPanel theme={theme} compact={compact} hostId={props.host.id} />
       </ScrollView>
     );
   }
 
   const scope = awConnectionScope(props.host.id, settings);
-  return <WorkbenchContent {...props} scope={scope} />;
+  return (
+    <WorkbenchContent
+      {...props}
+      scope={scope}
+      settingsRevision={settings.revision}
+      settingsValues={settings.values}
+      reloadSettings={() => settings.reload()}
+    />
+  );
 }
 
-function WorkbenchContent(props: PluginScreenProps & { scope: string }) {
+type ConnectionResolution =
+  | { status: "loading" }
+  | { status: "ready"; key: string; memory: NavigationMemoryEntry | null }
+  | { status: "failed" };
+
+function WorkbenchContent({
+  theme,
+  layout,
+  host,
+  scope,
+  settingsRevision,
+  settingsValues,
+  reloadSettings,
+  ...props
+}: PluginScreenProps & {
+  scope: string;
+  settingsRevision: string;
+  settingsValues: AutoWonderSettingsValues;
+  reloadSettings: () => Promise<void>;
+}) {
   const { t } = useI18n();
-  const { theme, layout, scope } = props;
   const compact = layout.compact;
   const scrollRef = useRef<ScrollView>(null);
   const handledRouteRef = useRef<string | null>(null);
+  const handledExplicitSectionRef = useRef<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const settingsRevisionRef = useRef(settingsRevision);
+  settingsRevisionRef.current = settingsRevision;
+  const settingsValuesRef = useRef(settingsValues);
+  settingsValuesRef.current = settingsValues;
+  const settingsSnapshotRef = useRef<SettingsSnapshot>({
+    revision: settingsRevision,
+    values: settingsValues,
+  });
+  settingsSnapshotRef.current = { revision: settingsRevision, values: settingsValues };
+  const getSettingsSnapshot = useCallback(() => settingsSnapshotRef.current, []);
+  const routeKey = boardRouteKey(props.params);
+  const explicitSection = resolveSectionParam(props.params?.section);
+  const routeConsumed = routeKey !== null && handledRouteRef.current === routeKey;
+  const sectionConsumed =
+    routeKey === null &&
+    explicitSection !== null &&
+    handledExplicitSectionRef.current === explicitSection;
+  const effectiveParams = routeConsumed || sectionConsumed ? EMPTY_PARAMS : props.params;
 
   return (
     <>
-      <WorkbenchSession
+      <ConnectionWorkbench
         key={scope}
         {...props}
-        scrollRef={scrollRef}
+        theme={theme}
+        layout={layout}
+        host={host}
+        scope={scope}
+        params={effectiveParams}
+        settingsRevision={settingsRevision}
+        settingsValues={settingsValues}
+        reloadSettings={reloadSettings}
+        getSettingsSnapshot={getSettingsSnapshot}
         handledRouteRef={handledRouteRef}
+        handledExplicitSectionRef={handledExplicitSectionRef}
+        scrollRef={scrollRef}
         onOpenSettings={() => setSettingsOpen(true)}
       />
       <WideModal
@@ -138,6 +211,7 @@ function WorkbenchContent(props: PluginScreenProps & { scope: string }) {
         <SettingsPanel
           theme={theme}
           compact={compact}
+          hostId={host.id}
           showHeader={false}
           onSaved={() => {
             scrollRef.current?.scrollTo({ y: 0, animated: false });
@@ -148,18 +222,163 @@ function WorkbenchContent(props: PluginScreenProps & { scope: string }) {
   );
 }
 
+function ConnectionWorkbench({
+  theme,
+  layout,
+  host,
+  params,
+  scope,
+  settingsRevision,
+  settingsValues,
+  reloadSettings,
+  getSettingsSnapshot,
+  handledRouteRef,
+  handledExplicitSectionRef,
+  scrollRef,
+  onOpenSettings,
+}: {
+  theme: PluginScreenProps["theme"];
+  layout: PluginScreenProps["layout"];
+  host: PluginScreenProps["host"];
+  params: PluginScreenProps["params"];
+  scope: string;
+  settingsRevision: string;
+  settingsValues: AutoWonderSettingsValues;
+  reloadSettings: () => Promise<void>;
+  getSettingsSnapshot: () => SettingsSnapshot;
+  handledRouteRef: RefObject<string | null>;
+  handledExplicitSectionRef: RefObject<string | null>;
+  scrollRef: RefObject<ScrollView | null>;
+  onOpenSettings: () => void;
+}) {
+  const { t } = useI18n();
+  const resolveConnectionKey = useRpc(connectionKeyRpc);
+  const { rememberNavigation } = useHostSettingsWriter(host.id);
+  const settingsRevisionRef = useRef(settingsRevision);
+  settingsRevisionRef.current = settingsRevision;
+  const settingsValuesRef = useRef(settingsValues);
+  settingsValuesRef.current = settingsValues;
+  const reloadSettingsRef = useRef(reloadSettings);
+  reloadSettingsRef.current = reloadSettings;
+  const [connection, setConnection] = useState<ConnectionResolution>({
+    status: "loading",
+  });
+  const [retryNonce, setRetryNonce] = useState(0);
+  const staleAttemptsRef = useRef(0);
+
+  useEffect(() => {
+    let abandoned = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    if (!settingsValuesRef.current.mcpUrl.trim()) {
+      setConnection({ status: "failed" });
+      return;
+    }
+    void (async () => {
+      try {
+        const response = await resolveConnectionKey({
+          hostId: host.id,
+          revision: settingsRevisionRef.current,
+        });
+        if (abandoned) return;
+        if (response.status === "ready") {
+          const memory = chooseInitialNavigationMemory({
+            pending: pendingNavigationEntry(host.id, response.key),
+            server: response.memory,
+            serverRevision: response.revision,
+            currentRevision: settingsRevisionRef.current,
+            current: readNavigationMemoryEntry(
+              settingsValuesRef.current.navigationMemory,
+              response.key,
+            ),
+          });
+          setConnection({ status: "ready", key: response.key, memory });
+          return;
+        }
+        if (response.status === "stale" && staleAttemptsRef.current < 4) {
+          staleAttemptsRef.current += 1;
+          void reloadSettingsRef.current();
+          retryTimer = setTimeout(() => {
+            if (!abandoned) setRetryNonce((value) => value + 1);
+          }, 120);
+          return;
+        }
+        setConnection({ status: "failed" });
+      } catch {
+        if (!abandoned) setConnection({ status: "failed" });
+      }
+    })();
+    return () => {
+      abandoned = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [host.id, resolveConnectionKey, retryNonce]);
+
+  if (connection.status === "loading") {
+    return (
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: theme.colors.surface0,
+          justifyContent: "center",
+        }}
+      >
+        <Loading theme={theme} label={t("读取连接记忆…")} />
+      </View>
+    );
+  }
+
+  return (
+    <WorkbenchSession
+      theme={theme}
+      layout={layout}
+      host={host}
+      params={params}
+      scope={scope}
+      connectionKey={connection.status === "ready" ? connection.key : null}
+      initialMemory={connection.status === "ready" ? connection.memory : null}
+      getSettingsSnapshot={getSettingsSnapshot}
+      rememberNavigation={rememberNavigation}
+      handledRouteRef={handledRouteRef}
+      handledExplicitSectionRef={handledExplicitSectionRef}
+      scrollRef={scrollRef}
+      onOpenSettings={onOpenSettings}
+    />
+  );
+}
+
 function WorkbenchSession({
   theme,
   layout,
+  host,
   params,
   scope,
-  scrollRef,
+  connectionKey,
+  initialMemory,
+  getSettingsSnapshot,
+  rememberNavigation,
   handledRouteRef,
+  handledExplicitSectionRef,
+  scrollRef,
   onOpenSettings,
-}: PluginScreenProps & {
+}: {
+  theme: PluginScreenProps["theme"];
+  layout: PluginScreenProps["layout"];
+  host: PluginScreenProps["host"];
+  params: PluginScreenProps["params"];
   scope: string;
-  scrollRef: RefObject<ScrollView | null>;
+  connectionKey: string | null;
+  initialMemory: NavigationMemoryEntry | null;
+  getSettingsSnapshot: () => SettingsSnapshot;
+  rememberNavigation: (input: {
+    connectionKey: string;
+    entry: NavigationMemoryEntry;
+    mode?: "select" | "repair";
+    expectedEntry?: NavigationMemoryEntry | null;
+    base?: SettingsSnapshot;
+  }) => Promise<void>;
   handledRouteRef: RefObject<string | null>;
+  handledExplicitSectionRef: RefObject<string | null>;
+  scrollRef: RefObject<ScrollView | null>;
   onOpenSettings: () => void;
 }) {
   const { t } = useI18n();
@@ -168,8 +387,11 @@ function WorkbenchSession({
   const queryClient = useQueryClient();
   const compact = layout.compact;
   const openRequestRef = useRef(0);
-  const [active, setActive] = useState(() => resolveSectionParam(params?.section) ?? DEFAULT_SECTION);
+  const activeRef = useRef(true);
+  const lastMemoryRef = useRef<NavigationMemoryEntry | null>(initialMemory);
+  const [active, setActive] = useState(() => resolveInitialSection(params, initialMemory));
   const [workspaceId, setWorkspaceId] = useState<number | null>(null);
+  const [initialized, setInitialized] = useState(false);
   const [detail, setDetail] = useState<DetailState | null>(null);
   const [detailRunner, setDetailRunner] = useState<{
     tool: ToolDescriptor;
@@ -202,7 +424,9 @@ function WorkbenchSession({
 
   const projects = useMemo(() => listItems(projectsQuery.data), [projectsQuery.data]);
   const tools: ToolDescriptor[] = toolsQuery.data?.tools ?? [];
-  const currentProject = projects.find((project) => asNumber(project.id) === workspaceId);
+  const activeWorkspaceId =
+    workspaceId !== null && isWorkspaceAvailable(projects, workspaceId) ? workspaceId : null;
+  const currentProject = projects.find((project) => asNumber(project.id) === activeWorkspaceId);
   const serverLabel = [toolsQuery.data?.serverName, toolsQuery.data?.serverVersion]
     .filter(Boolean)
     .join(" ");
@@ -219,6 +443,33 @@ function WorkbenchSession({
   }, []);
 
   useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+      openRequestRef.current += 1;
+    };
+  }, []);
+
+  const remember = useCallback(
+    (
+      entry: NavigationMemoryEntry,
+      options?: { mode?: "select" | "repair"; expected?: NavigationMemoryEntry | null },
+    ) => {
+      if (!activeRef.current) return;
+      lastMemoryRef.current = entry;
+      if (!connectionKey) return;
+      void rememberNavigation({
+        connectionKey,
+        entry,
+        mode: options?.mode ?? "select",
+        expectedEntry: options?.expected ?? null,
+        base: getSettingsSnapshot(),
+      });
+    },
+    [connectionKey, getSettingsSnapshot, rememberNavigation],
+  );
+
+  useEffect(() => {
     const section = resolveSectionParam(params?.section);
     if (!section) return;
     setActive(section);
@@ -229,18 +480,71 @@ function WorkbenchSession({
   }, [params?.section, cancelPendingOpen]);
 
   useEffect(() => {
+    if (initialized) return;
     if (projectsQuery.isLoading || projectsQuery.isError) return;
-    const stillValid =
-      workspaceId !== null && projects.some((project) => asNumber(project.id) === workspaceId);
+    const plan = planInitialWorkspace(params, initialMemory, projects, true);
+    if (plan.status !== "ready") return;
+    setWorkspaceId(plan.workspaceId);
+    setInitialized(true);
+    if (plan.repair) {
+      remember(plan.repair.entry, {
+        mode: "repair",
+        expected: plan.repair.expected,
+      });
+    }
+  }, [
+    initialized,
+    projectsQuery.isLoading,
+    projectsQuery.isError,
+    projects,
+    params,
+    initialMemory,
+    remember,
+  ]);
+
+  useEffect(() => {
+    if (!initialized) return;
+    if (projectsQuery.isLoading || projectsQuery.isError) return;
+    if (workspaceId === null) {
+      if (projects.length === 0) return;
+      const recovery = planInitialWorkspace(
+        params,
+        lastMemoryRef.current,
+        projects,
+        true,
+      );
+      if (recovery.status !== "ready") return;
+      setWorkspaceId(recovery.workspaceId);
+      if (recovery.repair) {
+        remember(recovery.repair.entry, {
+          mode: "repair",
+          expected: recovery.repair.expected,
+        });
+      }
+      return;
+    }
+    const stillValid = isWorkspaceAvailable(projects, workspaceId);
     if (!stillValid) {
       // The selected workspace disappeared or lost access: close anything bound to it.
-      if (workspaceId !== null) {
-        cancelPendingOpen();
-        setDetail(null);
-        setDetailRunner(null);
-        setDrilldown(null);
+      cancelPendingOpen();
+      setDetail(null);
+      setDetailRunner(null);
+      setDrilldown(null);
+      const fallback = planWorkspaceFallback(
+        { workspaceId, section: active },
+        active,
+        projects,
+      );
+      if (fallback.status === "ready") {
+        setWorkspaceId(fallback.workspaceId);
+        const expected = lastMemoryRef.current;
+        remember(
+          { workspaceId: fallback.workspaceId, section: active },
+          { mode: "repair", expected },
+        );
+      } else {
+        setWorkspaceId(null);
       }
-      setWorkspaceId(projects.length > 0 ? (asNumber(projects[0]?.id) ?? null) : null);
     }
     if (opening && !isWorkspaceAvailable(projects, opening.workspaceId)) {
       cancelPendingOpen();
@@ -251,12 +555,16 @@ function WorkbenchSession({
       });
     }
   }, [
+    initialized,
     projects,
     workspaceId,
+    active,
     opening,
     projectsQuery.isLoading,
     projectsQuery.isError,
     cancelPendingOpen,
+    params,
+    remember,
     t,
   ]);
 
@@ -285,7 +593,7 @@ function WorkbenchSession({
         if (response.isError) {
           throw new Error(response.contentText ?? t("工单加载失败"));
         }
-        if (requestToken !== openRequestRef.current) return;
+        if (!activeRef.current || requestToken !== openRequestRef.current) return;
         if (
           projectsReadyRef.current &&
           !isWorkspaceAvailable(projectsRef.current, targetWorkspaceId)
@@ -301,6 +609,7 @@ function WorkbenchSession({
         setWorkspaceId(targetWorkspaceId);
         setActive("workitems");
         setDrilldown(null);
+        remember({ workspaceId: targetWorkspaceId, section: "workitems" });
         setDetail({
           workspaceId: targetWorkspaceId,
           resource: workitemResource,
@@ -310,7 +619,7 @@ function WorkbenchSession({
         setOpening(null);
         scrollRef.current?.scrollTo({ y: 0, animated: false });
       } catch (error) {
-        if (requestToken !== openRequestRef.current) return;
+        if (!activeRef.current || requestToken !== openRequestRef.current) return;
         setOpening(null);
         setOpenError({
           workspaceId: targetWorkspaceId,
@@ -319,14 +628,15 @@ function WorkbenchSession({
         });
       }
     },
-    [call, cancelPendingOpen, scrollRef, t],
+    [call, cancelPendingOpen, remember, scrollRef, t],
   );
 
   useEffect(() => {
+    if (!initialized) return;
     if (projectsQuery.isLoading || projectsQuery.isError) return;
     const routeKey = boardRouteKey(params);
     if (!routeKey || handledRouteRef.current === routeKey) return;
-    const plan = planBoardRoute(params, projects, workspaceId);
+    const plan = planBoardRoute(params, projects, activeWorkspaceId);
     if (plan.kind === "wait") return;
     handledRouteRef.current = routeKey;
     cancelPendingOpen();
@@ -342,6 +652,8 @@ function WorkbenchSession({
     }
     if (plan.kind === "select-workspace") {
       setWorkspaceId(plan.workspaceId);
+      const section = resolveSectionParam(params?.section) ?? active;
+      remember({ workspaceId: plan.workspaceId, section });
       return;
     }
     if (plan.kind === "open") {
@@ -349,14 +661,48 @@ function WorkbenchSession({
     }
   }, [
     params,
-    workspaceId,
+    initialized,
+    activeWorkspaceId,
+    active,
     projects,
     projectsQuery.isLoading,
     projectsQuery.isError,
     handledRouteRef,
     cancelPendingOpen,
     openWorkitemById,
+    remember,
     t,
+  ]);
+
+  const explicitSection = resolveSectionParam(params?.section);
+  useEffect(() => {
+    if (!initialized || workspaceId === null) return;
+    if (!explicitSection || handledExplicitSectionRef.current === explicitSection) return;
+    // Workitem deep links persist their destination only after successfully opening.
+    if (params?.workitemId !== undefined) return;
+    let targetWorkspace = workspaceId;
+    if (params?.workspaceId !== undefined) {
+      const requestedWorkspace = asNumber(params?.workspaceId);
+      if (
+        requestedWorkspace === undefined ||
+        !isWorkspaceAvailable(projects, requestedWorkspace)
+      ) {
+        return;
+      }
+      targetWorkspace = requestedWorkspace;
+    }
+    handledExplicitSectionRef.current = explicitSection;
+    const entry = { workspaceId: targetWorkspace, section: explicitSection };
+    if (navigationEntriesEqual(lastMemoryRef.current, entry)) return;
+    remember(entry);
+  }, [
+    initialized,
+    workspaceId,
+    explicitSection,
+    params?.workitemId,
+    params?.workspaceId,
+    projects,
+    remember,
   ]);
 
   const closeDetail = useCallback(() => {
@@ -371,11 +717,11 @@ function WorkbenchSession({
       resource: ResourceDef,
       decorateItem?: (entry: Record<string, unknown>) => Record<string, unknown>,
     ) => {
-      if (workspaceId === null) return;
+      if (workspaceId === null || !isWorkspaceAvailable(projects, workspaceId)) return;
       cancelPendingOpen();
       setDetail({ workspaceId, resource, item, decorateItem });
     },
-    [workspaceId, cancelPendingOpen],
+    [workspaceId, projects, cancelPendingOpen],
   );
 
   const openWorkitemDetail = useCallback(
@@ -392,17 +738,22 @@ function WorkbenchSession({
       setDetailRunner(null);
       setActive(section);
       setDrilldown(nextParams ? { section, params: nextParams, nonce: Date.now() } : null);
+      if (workspaceId !== null && isWorkspaceAvailable(projects, workspaceId)) {
+        remember({ workspaceId, section });
+      }
       scrollRef.current?.scrollTo({ y: 0, animated: false });
     },
-    [cancelPendingOpen, scrollRef],
+    [cancelPendingOpen, scrollRef, workspaceId, projects, remember],
   );
 
   function selectWorkspace(id: number) {
+    if (!isWorkspaceAvailable(projects, id)) return;
     cancelPendingOpen();
     setDetail(null);
     setDetailRunner(null);
     setDrilldown(null);
     setWorkspaceId(id);
+    remember({ workspaceId: id, section: active });
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }
 
@@ -430,14 +781,14 @@ function WorkbenchSession({
       : undefined;
 
   return (
-    <AwScopeProvider scope={scope} workspaceId={workspaceId}>
+    <AwScopeProvider scope={scope} hostId={host.id} workspaceId={activeWorkspaceId}>
       <WorkbenchShell
         theme={theme}
         compact={compact}
         serverLabel={serverLabel}
         toolCount={tools.length}
         projects={projects}
-        workspaceId={workspaceId}
+        workspaceId={activeWorkspaceId}
         currentProject={currentProject}
         active={active}
         onNavigate={navigate}
@@ -492,25 +843,25 @@ function WorkbenchSession({
             />
           ) : null}
 
-          {workspaceId !== null && !projectsQuery.isLoading && !projectsQuery.error ? (
-            <View key={`${scope}:${workspaceId}`} style={{ gap: 12 }}>
+          {activeWorkspaceId !== null && !projectsQuery.isLoading && !projectsQuery.error ? (
+            <View key={`${scope}:${activeWorkspaceId}`} style={{ gap: 12 }}>
               {active === "overview" ? (
                 <Overview
-                  workspaceId={workspaceId}
+                  workspaceId={activeWorkspaceId}
                   theme={theme}
                   compact={compact}
                   onNavigate={navigate}
-                  onOpenWorkitem={(id) => void openWorkitemById(workspaceId, id)}
+                  onOpenWorkitem={(id) => void openWorkitemById(activeWorkspaceId, id)}
                 />
               ) : null}
               {active === "workitems" ? (
                 <WorkitemsSection
-                  key={`workitems-${workspaceId}-${
+                  key={`workitems-${activeWorkspaceId}-${
                     drilldownActive
                       ? JSON.stringify(drilldownActive) + (drilldown?.nonce ?? 0)
                       : "default"
                   }`}
-                  workspaceId={workspaceId}
+                  workspaceId={activeWorkspaceId}
                   theme={theme}
                   compact={compact}
                   tools={tools}
@@ -531,25 +882,25 @@ function WorkbenchSession({
               ) : null}
               {active === "executions" ? (
                 <ExecutionsSection
-                  workspaceId={workspaceId}
+                  workspaceId={activeWorkspaceId}
                   theme={theme}
                   compact={compact}
                   tools={tools}
                   onOpenWorkitem={(workitemId) => {
-                    void openWorkitemById(workspaceId, workitemId);
+                    void openWorkitemById(activeWorkspaceId, workitemId);
                   }}
                 />
               ) : null}
               {active === "status-templates" ? (
                 <StatusTemplatesSection
-                  workspaceId={workspaceId}
+                  workspaceId={activeWorkspaceId}
                   theme={theme}
                   compact={compact}
                 />
               ) : null}
               {active === "tools" ? (
                 <AllTools
-                  workspaceId={workspaceId}
+                  workspaceId={activeWorkspaceId}
                   tools={tools}
                   theme={theme}
                   compact={compact}
@@ -557,7 +908,7 @@ function WorkbenchSession({
               ) : null}
               {active === "memories" ? (
                 <MemorySection
-                  workspaceId={workspaceId}
+                  workspaceId={activeWorkspaceId}
                   theme={theme}
                   compact={compact}
                   tools={tools}
@@ -566,7 +917,7 @@ function WorkbenchSession({
               ) : null}
               {active === "scheduled-tasks" ? (
                 <ScheduledTaskSection
-                  workspaceId={workspaceId}
+                  workspaceId={activeWorkspaceId}
                   theme={theme}
                   compact={compact}
                   tools={tools}
@@ -575,7 +926,7 @@ function WorkbenchSession({
               ) : null}
               {active === "executors" ? (
                 <ExecutorSection
-                  workspaceId={workspaceId}
+                  workspaceId={activeWorkspaceId}
                   theme={theme}
                   compact={compact}
                   tools={tools}
@@ -595,7 +946,7 @@ function WorkbenchSession({
                     <ResourceSection
                       key={resource.id}
                       resource={resource}
-                      workspaceId={workspaceId}
+                      workspaceId={activeWorkspaceId}
                       theme={theme}
                       compact={compact}
                       tools={tools}
@@ -608,7 +959,7 @@ function WorkbenchSession({
         </ScrollView>
       </WorkbenchShell>
 
-      {detail && detail.workspaceId === workspaceId ? (
+      {detail && detail.workspaceId === activeWorkspaceId ? (
         <EntityDetailModal
           key={`${scope}:${detail.workspaceId}:${detail.resource.id}:${String(detail.item.id)}`}
           open
@@ -635,7 +986,7 @@ function WorkbenchSession({
 
       {detailRunner ? (
         <ToolRunner
-          key={`${scope}:${workspaceId}:${detailRunner.tool.name}`}
+          key={`${scope}:${activeWorkspaceId ?? workspaceId ?? "none"}:${detailRunner.tool.name}`}
           open
           tool={detailRunner.tool}
           preset={detailRunner.preset}

@@ -7,6 +7,7 @@ import { ScrollView, View } from "react-native";
 import { Text } from "./Text";
 import {
   autowonderSettings,
+  autowonderSettingsSchema,
   pingRpc,
   type AutoWonderSettingsValues,
 } from "../shared/contracts";
@@ -28,6 +29,16 @@ import {
   useI18n,
   type UiLocalePreference,
 } from "./i18n";
+import {
+  buildVisiblePatch,
+  draftFromVisible,
+  planDraftSync,
+  visibleSettingsValues,
+  type SettingsDraftState,
+  type VisibleSettingsField,
+  type VisibleSettingsValues,
+} from "./settings-draft";
+import { useHostSettingsWriter } from "./useHostSettings";
 
 interface TestState {
   ok: boolean;
@@ -99,16 +110,19 @@ function SettingsGroup({
 export function SettingsPanel({
   theme,
   compact,
+  hostId,
   onSaved,
   showHeader = true,
 }: {
   theme: PluginSurfaceProps["theme"];
   compact: boolean;
+  hostId: string;
   onSaved?: (values: AutoWonderSettingsValues) => void;
   showHeader?: boolean;
 }) {
   const settings = useSettings(autowonderSettings);
   const ping = useRpc(pingRpc);
+  const { savePatch } = useHostSettingsWriter(hostId);
   const toast = useToast();
   const { t } = useI18n();
   const [url, setUrl] = useState("");
@@ -124,30 +138,73 @@ export function SettingsPanel({
   const [localError, setLocalError] = useState<string | null>(null);
   const [webError, setWebError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
-  const [syncedRevision, setSyncedRevision] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const storedRef = useRef<VisibleSettingsValues | null>(null);
+  const dirtyRef = useRef<Set<VisibleSettingsField>>(new Set());
   const testSequenceRef = useRef(0);
-  const urlRef = useRef("");
-  urlRef.current = url;
 
   const ready = settings.status === "ready" ? settings : null;
+  const readyMcpUrl = ready ? ready.values.mcpUrl : null;
+  const readyWebBaseUrl = ready ? ready.values.webBaseUrl : null;
+  const readyPollInterval = ready ? ready.values.pollIntervalSeconds : null;
+  const readyRiskRadarEnabled = ready ? ready.values.riskRadarEnabled : null;
+  const readyDocumentCliConsent = ready ? ready.values.documentCliConsent : null;
+  const readyUiLocale = ready ? ready.values.uiLocale : null;
 
   useEffect(() => {
-    if (!ready || ready.revision === syncedRevision) return;
-    if (ready.values.mcpUrl.trim() !== urlRef.current.trim()) {
-      testSequenceRef.current += 1;
-      setTesting(false);
-      setTestState(null);
+    if (settings.status !== "ready") return;
+    const nextStored = visibleSettingsValues(settings.values);
+    const previous = storedRef.current;
+    const currentDraft: SettingsDraftState = {
+      url,
+      webBaseUrl,
+      pollSeconds,
+      riskRadarEnabled,
+      documentCliConsent,
+      uiLocale,
+    };
+    const result = planDraftSync({
+      previousStored: previous,
+      nextStored,
+      draft: currentDraft,
+      dirty: dirtyRef.current,
+    });
+    storedRef.current = nextStored;
+    if (previous === null) {
+      dirtyRef.current.clear();
+      setUrl(nextStored.mcpUrl);
+      setWebBaseUrl(nextStored.webBaseUrl);
+      setPollSeconds(String(nextStored.pollIntervalSeconds));
+      setRiskRadarEnabled(nextStored.riskRadarEnabled);
+      setDocumentCliConsent(nextStored.documentCliConsent);
+      setUiLocale(nextStored.uiLocale);
+      setLocalError(null);
+      setWebError(null);
+      setPollError(null);
+      return;
     }
-    setUrl(ready.values.mcpUrl);
-    setWebBaseUrl(ready.values.webBaseUrl);
-    setPollSeconds(String(ready.values.pollIntervalSeconds));
-    setRiskRadarEnabled(ready.values.riskRadarEnabled);
-    setDocumentCliConsent(ready.values.documentCliConsent);
-    setUiLocale(preferenceFromSettings(ready.values));
-    setWebError(null);
-    setPollError(null);
-    setSyncedRevision(ready.revision);
-  }, [ready, syncedRevision]);
+    if (!result.changed) return;
+    setUrl(result.draft.url);
+    setWebBaseUrl(result.draft.webBaseUrl);
+    setPollSeconds(result.draft.pollSeconds);
+    setRiskRadarEnabled(result.draft.riskRadarEnabled);
+    setDocumentCliConsent(result.draft.documentCliConsent);
+    setUiLocale(result.draft.uiLocale);
+    if (result.updatedFields.includes("mcpUrl")) {
+      invalidatePing();
+      setLocalError(null);
+    }
+    if (result.updatedFields.includes("webBaseUrl")) setWebError(null);
+    if (result.updatedFields.includes("pollIntervalSeconds")) setPollError(null);
+  }, [
+    settings.status,
+    readyMcpUrl,
+    readyWebBaseUrl,
+    readyPollInterval,
+    readyRiskRadarEnabled,
+    readyDocumentCliConsent,
+    readyUiLocale,
+  ]);
 
   if (settings.status === "loading") {
     return <Loading theme={theme} label="读取插件配置…" />;
@@ -244,7 +301,7 @@ export function SettingsPanel({
   }
 
   async function save() {
-    if (!ready || saving || settings.saving) return;
+    if (!ready || saving) return;
     const nextUrl = url.trim();
     const nextWebBaseUrl = webBaseUrl.trim();
     const validation = validate(nextUrl);
@@ -270,35 +327,57 @@ export function SettingsPanel({
     setPollError(null);
     setLocalError(null);
     setWebError(null);
+    setSaveError(null);
+    const nextVisible: VisibleSettingsValues = {
+      mcpUrl: nextUrl,
+      webBaseUrl: nextWebBaseUrl,
+      pollIntervalSeconds: interval,
+      riskRadarEnabled,
+      documentCliConsent,
+      uiLocale,
+    };
+    const changes = buildVisiblePatch({
+      next: nextVisible,
+      stored: storedRef.current,
+      dirty: dirtyRef.current,
+    });
+    if (Object.keys(changes).length === 0) {
+      dirtyRef.current.clear();
+      toast.show(t("没有需要保存的更改"), { variant: "success" });
+      return;
+    }
     setSaving(true);
     try {
-      const ok = await settings.save(
-        {
-          mcpUrl: nextUrl,
-          webBaseUrl: nextWebBaseUrl,
-          pollIntervalSeconds: interval,
-          riskRadarEnabled,
-          documentCliConsent,
-          uiLocale,
-        },
-        ready.revision,
-      );
-      if (!ok) {
-        toast.error(settings.saveError ?? t("保存失败，请重试"));
+      const outcome = await savePatch({
+        patch: changes,
+        base: { revision: ready.revision, values: ready.values },
+      });
+      if (!outcome.ok || !outcome.values) {
+        const message = outcome.error ?? t("保存失败，请重试");
+        setSaveError(message);
+        toast.error(message);
         return;
       }
+      const parsed = autowonderSettingsSchema.safeParse(outcome.values);
+      const savedVisible = parsed.success
+        ? visibleSettingsValues(parsed.data)
+        : nextVisible;
+      storedRef.current = savedVisible;
+      dirtyRef.current.clear();
+      const nextDraft = draftFromVisible(savedVisible);
+      setUrl(nextDraft.url);
+      setWebBaseUrl(nextDraft.webBaseUrl);
+      setPollSeconds(nextDraft.pollSeconds);
+      setRiskRadarEnabled(nextDraft.riskRadarEnabled);
+      setDocumentCliConsent(nextDraft.documentCliConsent);
+      setUiLocale(nextDraft.uiLocale);
       toast.show(t("AutoWonder 设置已保存"), { variant: "success" });
-      onSaved?.({
-        mcpUrl: nextUrl,
-        webBaseUrl: nextWebBaseUrl,
-        pollIntervalSeconds: interval,
-        riskRadarEnabled,
-        documentCliConsent,
-        uiLocale,
-      });
-      void runPing(nextUrl);
+      if (parsed.success) onSaved?.(parsed.data);
+      void runPing(savedVisible.mcpUrl.trim());
     } catch (error) {
-      toast.error(errorMessage(error));
+      const message = errorMessage(error);
+      setSaveError(message);
+      toast.error(message);
     } finally {
       setSaving(false);
     }
@@ -345,8 +424,10 @@ export function SettingsPanel({
             <Input
               value={url}
               onChangeText={(value) => {
+                dirtyRef.current.add("mcpUrl");
                 setUrl(value);
                 setLocalError(null);
+                setSaveError(null);
                 invalidatePing();
               }}
               placeholder="https://your-autowonder-host/api/mcp/.../"
@@ -449,8 +530,10 @@ export function SettingsPanel({
           <Input
             value={webBaseUrl}
             onChangeText={(value) => {
+              dirtyRef.current.add("webBaseUrl");
               setWebBaseUrl(value);
               setWebError(null);
+              setSaveError(null);
             }}
             placeholder="http://autowonder.example.com:7001"
             theme={theme}
@@ -475,8 +558,10 @@ export function SettingsPanel({
           <Input
             value={pollSeconds}
             onChangeText={(value) => {
+              dirtyRef.current.add("pollIntervalSeconds");
               setPollSeconds(value);
               setPollError(null);
+              setSaveError(null);
             }}
             placeholder="60"
             theme={theme}
@@ -486,7 +571,11 @@ export function SettingsPanel({
           label={t("风险雷达")}
           hint={t("在工单看板顶部显示停滞、待决策、执行失败和计划未启动等风险统计。默认开启。")}
           value={riskRadarEnabled}
-          onValueChange={setRiskRadarEnabled}
+          onValueChange={(value) => {
+            dirtyRef.current.add("riskRadarEnabled");
+            setRiskRadarEnabled(value);
+            setSaveError(null);
+          }}
         />
       </SettingsGroup>
 
@@ -500,7 +589,11 @@ export function SettingsPanel({
           label={t("允许自动下载 AutoWonder CLI")}
           hint={t("下载工单文档时，首次会通过 npx 下载 autowonder CLI。关闭时插件不会自动安装任何软件。")}
           value={documentCliConsent}
-          onValueChange={setDocumentCliConsent}
+          onValueChange={(value) => {
+            dirtyRef.current.add("documentCliConsent");
+            setDocumentCliConsent(value);
+            setSaveError(null);
+          }}
         />
       </SettingsGroup>
 
@@ -518,7 +611,11 @@ export function SettingsPanel({
               label={label}
               active={uiLocale === value}
               theme={theme}
-              onPress={() => setUiLocale(value)}
+              onPress={() => {
+                dirtyRef.current.add("uiLocale");
+                setUiLocale(value);
+                setSaveError(null);
+              }}
             />
           ))}
         </Row>
@@ -552,23 +649,23 @@ export function SettingsPanel({
       <View style={{ gap: 8 }}>
         <Row gap={10}>
           <Button
-            label={saving || settings.saving ? "保存中…" : "保存全部设置"}
+            label={saving ? "保存中…" : "保存全部设置"}
             theme={theme}
             tone="primary"
-            icon={saving || settings.saving ? undefined : "Save"}
-            disabled={saving || settings.saving}
+            icon={saving ? undefined : "Save"}
+            disabled={saving}
             onPress={() => void save()}
           />
           <Text style={{ ...textStyle(theme, 11, true), flexShrink: 1 }}>
             {t("保存 MCP URL、网页地址、轮询间隔、风险雷达和 CLI 授权。")}
           </Text>
         </Row>
-        {settings.saving ? (
+        {saving ? (
           <Text style={textStyle(theme, 12, true)}>{t("正在写入配置…")}</Text>
         ) : null}
-        {settings.saveError ? (
+        {saveError ? (
           <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-            {settings.saveError}
+            {saveError}
           </Text>
         ) : null}
       </View>
@@ -576,7 +673,7 @@ export function SettingsPanel({
   );
 }
 
-export function AutoWonderSettingsScreen({ theme, layout }: PluginSurfaceProps) {
+export function AutoWonderSettingsScreen({ theme, layout, host }: PluginSurfaceProps) {
   const settings = useSettings(autowonderSettings);
   const preference =
     settings.status === "ready" ? preferenceFromSettings(settings.values) : "auto";
@@ -586,7 +683,7 @@ export function AutoWonderSettingsScreen({ theme, layout }: PluginSurfaceProps) 
         style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
         contentContainerStyle={{ padding: layout.compact ? 16 : 24, paddingBottom: 40 }}
       >
-        <SettingsPanel theme={theme} compact={layout.compact} />
+        <SettingsPanel theme={theme} compact={layout.compact} hostId={host.id} />
       </ScrollView>
     </I18nProvider>
   );

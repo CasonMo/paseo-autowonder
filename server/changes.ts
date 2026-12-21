@@ -123,10 +123,11 @@ export class ChangeTracker {
   private generation = 0;
 
   configure(url: string, intervalSeconds: number): void {
-    this.generation += 1;
     const rawInterval = Number.isFinite(intervalSeconds) ? Math.trunc(intervalSeconds) : 0;
     const interval =
       rawInterval === 0 ? 0 : Math.max(15, Math.min(3600, rawInterval));
+    if (url === this.url && interval === this.intervalSeconds) return;
+    this.generation += 1;
     const urlChanged = url !== this.url;
     const wasOff = this.intervalSeconds === 0;
     const wasOn = this.intervalSeconds > 0;
@@ -235,6 +236,7 @@ export class ChangeTracker {
     this.generation += 1;
     this.url = "";
     this.urlHash = "";
+    this.intervalSeconds = 0;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;

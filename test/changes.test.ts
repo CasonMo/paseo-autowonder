@@ -213,3 +213,37 @@ test("stop discards an in-flight poll result", async () => {
   assert.equal(tracker.getState().totalCount, 0);
   assert.equal(tracker.getState().history.length, 0);
 });
+
+test("reconfiguring with the same URL and interval keeps an in-flight poll alive", async () => {
+  let current = [item()];
+  const gate = { release: () => {} };
+  let gatePromise: Promise<void> | null = null;
+  const customFetcher: ToolFetcher = async (_url, name, args) => {
+    if (name === "autowonder.list_projects") {
+      return { items: [{ id: 1, name: "示例工作区" }] };
+    }
+    if (name === "autowonder.list_workitems") {
+      if (gatePromise) await gatePromise;
+      return {
+        items: current.filter((entry) => entry.statusCategory === args.statusCategory),
+      };
+    }
+    return { items: [] };
+  };
+  const tracker = new ChangeTracker(customFetcher, new MemoryNotificationStore());
+  tracker.configure("https://example.test/mcp", 0);
+  await tracker.pollNow();
+  current = [item({ version: 2, gmtModified: "2026-11-03T11:30:00.000Z" })];
+  gatePromise = new Promise<void>((resolve) => {
+    gate.release = resolve;
+  });
+  const poll = tracker.pollNow();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // Hidden navigation memory writes trigger a settings notification without
+  // changing the MCP URL or polling interval.
+  tracker.configure("https://example.test/mcp", 0);
+  gate.release();
+  await poll;
+  assert.equal(tracker.getState().totalCount, 1);
+  assert.equal(tracker.getState().history.length, 1);
+});
