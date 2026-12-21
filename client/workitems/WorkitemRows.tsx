@@ -14,6 +14,7 @@ import {
   priorityLabel,
   workTypeLabel,
 } from "../lib";
+import { workitemAssigneeText } from "./model";
 
 interface StatusBadgePalette {
   text: string;
@@ -158,7 +159,7 @@ function Avatar({
         justifyContent: "center",
       }}
     >
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>{initial}</Text>
+      <Text style={{ color: theme.colors.foreground, fontSize: 10 }}>{initial}</Text>
     </View>
   );
 }
@@ -181,7 +182,7 @@ export const WorkitemCard = memo(function WorkitemCard({
   const statusName = asString(item.statusName);
   const executionStatus = asString(item.executionStatus);
   const creator = asString(item.creatorName) || asString(item.creatorDisplayName) || "—";
-  const assignee = asString(item.assigneeLabel) || t("未指派");
+  const assignee = workitemAssigneeText(item, t("未指派"));
   const assigneeInitial = assignee.replace(/[（(].*$/, "").trim().slice(0, 1) || "?";
   return (
     <Pressable
@@ -283,7 +284,7 @@ export const WorkitemListRow = memo(function WorkitemListRow({
   const type = asString(item.workType);
   const statusName = asString(item.statusName);
   const executionStatus = asString(item.executionStatus);
-  const assignee = asString(item.assigneeLabel) || t("未指派");
+  const assignee = workitemAssigneeText(item, t("未指派"));
   const priority = priorityLabel(item.priority);
   return (
     <Pressable

@@ -12,6 +12,7 @@ import {
   matchesRisk,
   mergeItemsByNewest,
   selectEnabledStatusItems,
+  workitemAssigneeText,
 } from "../client/workitems/model";
 import { WORKITEMS_PER_STATUS } from "../shared/contracts";
 
@@ -165,4 +166,27 @@ test("filter count, clear filters and active detection", () => {
   const cleared = clearWorkitemFilters();
   assert.equal(hasActiveWorkitemFilters(cleared), false);
   assert.equal(activeWorkitemFilterCount(cleared), 0);
+});
+
+test("assignee placeholder is localized while real names stay verbatim", () => {
+  assert.equal(workitemAssigneeText({ assigneeLabel: "未指派" }, "Unassigned"), "Unassigned");
+  assert.equal(workitemAssigneeText({ assigneeLabel: "未指派" }, "未指派"), "未指派");
+  assert.equal(workitemAssigneeText({}, "Unassigned"), "Unassigned");
+  assert.equal(
+    workitemAssigneeText({ assigneeDisplayName: "未指派" }, "Unassigned"),
+    "Unassigned",
+  );
+  assert.equal(
+    workitemAssigneeText({ assigneeLabel: "示例处理人 #8" }, "Unassigned"),
+    "示例处理人 #8",
+  );
+  assert.equal(workitemAssigneeText({ assigneeLabel: "Nova #3" }, "Unassigned"), "Nova #3");
+  assert.equal(
+    workitemAssigneeText({ assigneeLabel: "任务" }, "Unassigned"),
+    "任务",
+  );
+  assert.equal(
+    workitemAssigneeText({ assigneeDisplayName: "Demo User" }, "Unassigned"),
+    "Demo User",
+  );
 });

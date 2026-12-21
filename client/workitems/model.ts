@@ -259,3 +259,18 @@ export function boardCategories(showCanceled: boolean, statusFilter: StatusFilte
   if (statusFilter === "all") return visible;
   return visible.filter((category) => category === statusFilter);
 }
+
+/**
+ * Resolves the visible assignee text. Only the "未指派" placeholder produced
+ * by withAssigneeLabel is localized; real names and identifiers are returned
+ * verbatim.
+ */
+export function workitemAssigneeText(
+  item: Record<string, unknown>,
+  unassignedLabel: string,
+): string {
+  const label = asString(item.assigneeLabel);
+  if (label) return label === "未指派" ? unassignedLabel : label;
+  const fallback = asString(item.assigneeDisplayName) || asString(item.assigneeName);
+  return fallback && fallback !== "未指派" ? fallback : unassignedLabel;
+}
