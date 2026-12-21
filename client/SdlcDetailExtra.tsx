@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import type { DetailExtraProps } from "./ResourceSection";
 import { Badge, Button, JsonBlock, MarkdownBlock, Row, textStyle } from "./components";
 import { Text } from "./Text";
@@ -21,8 +22,10 @@ function parsedJson(value: unknown): unknown {
 export function SdlcDetailExtra({ data, theme }: DetailExtraProps) {
   const { t } = useI18n();
   const [openDetails, setOpenDetails] = useState<Record<string, boolean>>({});
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setOpenDetails({});
+    setCollapsed({});
   }, [data.id]);
   const steps = asArray(data.steps)
     .map(asRecord)
@@ -35,13 +38,37 @@ export function SdlcDetailExtra({ data, theme }: DetailExtraProps) {
       <Row gap={6}>
         <Text style={textStyle(theme, 12, true)}>{t("步骤时间线")}</Text>
         <Badge label={String(steps.length)} theme={theme} tone="accent" />
+        <Button
+          label={
+            Object.values(collapsed).filter(Boolean).length === steps.length
+              ? "全部展开"
+              : "全部收起"
+          }
+          theme={theme}
+          compact
+          onPress={() => {
+            const allCollapsed =
+              Object.values(collapsed).filter(Boolean).length === steps.length;
+            if (allCollapsed) {
+              setCollapsed({});
+              return;
+            }
+            const next: Record<string, boolean> = {};
+            for (let index = 0; index < steps.length; index += 1) {
+              const id = asString(steps[index]?.id) || String(index);
+              next[id] = true;
+            }
+            setCollapsed(next);
+          }}
+        />
       </Row>
       {steps.map((step, index) => {
         const id = asString(step.id) || String(index);
         const checklist = parsedJson(step.checklistJson);
         const gatePolicy = parsedJson(step.gatePolicyJson);
-        const showChecklist = openDetails[`${id}-checklist`] === true;
-        const showGate = openDetails[`${id}-gate`] === true;
+        const isCollapsed = collapsed[id] === true;
+        const showChecklist = !isCollapsed && openDetails[`${id}-checklist`] === true;
+        const showGate = !isCollapsed && openDetails[`${id}-gate`] === true;
         const instruction = asString(step.instructionMd);
         const meta = [
           step.handlerType
@@ -109,7 +136,26 @@ export function SdlcDetailExtra({ data, theme }: DetailExtraProps) {
                 gap: 7,
               }}
             >
-              <Row gap={6}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("展开步骤 {{name}}", {
+                  name: asString(step.name) || t("未命名步骤"),
+                })}
+                accessibilityState={{ expanded: !isCollapsed }}
+                onPress={() =>
+                  setCollapsed((current) => ({
+                    ...current,
+                    [id]: !isCollapsed,
+                  }))
+                }
+                style={({ pressed }) => ({
+                  minHeight: 32,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  opacity: pressed ? 0.8 : 1,
+                })}
+              >
                 <Text
                   translate={false}
                   style={{
@@ -117,6 +163,7 @@ export function SdlcDetailExtra({ data, theme }: DetailExtraProps) {
                     fontSize: 13,
                     fontWeight: "600",
                     flexShrink: 1,
+                    flex: 1,
                   }}
                 >
                   {asString(step.name) || t("未命名步骤")}
@@ -127,7 +174,12 @@ export function SdlcDetailExtra({ data, theme }: DetailExtraProps) {
                 {asString(step.code) ? (
                   <Badge label={asString(step.code)} theme={theme} tone="muted" />
                 ) : null}
-              </Row>
+                <Icon
+                  name={isCollapsed ? "ChevronDown" : "ChevronUp"}
+                  size={14}
+                  color={theme.colors.foregroundMuted}
+                />
+              </Pressable>
               {meta.length > 0 ? (
                 <Text
                   translate={false}
@@ -136,13 +188,13 @@ export function SdlcDetailExtra({ data, theme }: DetailExtraProps) {
                   {meta.join(" · ")}
                 </Text>
               ) : null}
-              {instruction ? (
+              {!isCollapsed && instruction ? (
                 <View style={{ gap: 4 }}>
                   <Text style={textStyle(theme, 10, true)}>{t("执行指令")}</Text>
                   <MarkdownBlock text={instruction} theme={theme} maxHeight={220} />
                 </View>
               ) : null}
-              {checklist !== null || gatePolicy !== null ? (
+              {!isCollapsed && (checklist !== null || gatePolicy !== null) ? (
                 <Row gap={6} wrap>
                   {checklist !== null ? (
                     <Button

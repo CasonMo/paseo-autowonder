@@ -9,7 +9,6 @@ import { callToolRpc } from "../shared/contracts";
 import {
   Badge,
   Button,
-  Card,
   ErrorBox,
   Loading,
   Row,
@@ -18,6 +17,8 @@ import {
 } from "./components";
 import { asString, listItems, statusCategoryLabel } from "./lib";
 import { useI18n } from "./i18n";
+import { awKey } from "./query";
+import { useAwScope } from "./scope";
 
 interface OverviewData {
   workitems: Record<string, unknown>[];
@@ -74,22 +75,21 @@ function StatCard({
       onPress={onPress}
       style={({ pressed }) => ({
         flexGrow: 1,
-        flexBasis: 158,
-        minWidth: 150,
+        flexBasis: 148,
+        minWidth: 140,
         maxWidth: 280,
-        minHeight: 96,
+        minHeight: 88,
         justifyContent: "space-between",
         backgroundColor: theme.colors.surface1,
         borderWidth: 1,
         borderColor: pressed || focused ? theme.colors.accent : theme.colors.border,
         borderRadius: 10,
-        padding: 14,
-        gap: 8,
+        padding: 12,
+        gap: 6,
         opacity: pressed ? 0.82 : 1,
-        transform: [{ scale: pressed ? 0.99 : 1 }],
       })}
     >
-      <View style={{ gap: 4 }}>
+      <View style={{ gap: 3 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <View
             style={{
@@ -104,7 +104,13 @@ function StatCard({
             <Icon name="ChevronRight" size={14} color={theme.colors.foregroundMuted} />
           ) : null}
         </View>
-        <Text style={{ color: tone ? toneColor : theme.colors.foreground, fontSize: 26, fontWeight: "600" }}>
+        <Text
+          style={{
+            color: theme.colors.foreground,
+            fontSize: 24,
+            fontWeight: "600",
+          }}
+        >
           {value}
         </Text>
         {hint ? <Text style={textStyle(theme, 11, true)}>{hint}</Text> : null}
@@ -118,16 +124,19 @@ export function Overview({
   theme,
   compact,
   onNavigate,
+  onOpenWorkitem,
 }: {
   workspaceId: number;
   theme: PluginTheme;
   compact: boolean;
-  onNavigate: (section: string) => void;
+  onNavigate: (section: string, params?: Record<string, string>) => void;
+  onOpenWorkitem?: (workitemId: number) => void;
 }) {
   const { t } = useI18n();
   const call = useRpc(callToolRpc);
+  const { scope } = useAwScope();
   const query = useQuery({
-    queryKey: ["aw", workspaceId, "overview"],
+    queryKey: awKey(scope, workspaceId, "overview"),
     queryFn: async (): Promise<OverviewData> => {
       const [workitems, agents, sdlcs, squads, tasks, executors] = await Promise.all([
         call({
@@ -145,7 +154,7 @@ export function Overview({
       ]);
       for (const response of [workitems, agents, sdlcs, squads, tasks, executors]) {
         if (response.isError) {
-          throw new Error(response.contentText ?? "概览数据加载失败");
+          throw new Error(response.contentText ?? t("概览数据加载失败"));
         }
       }
       return {
@@ -163,23 +172,34 @@ export function Overview({
   const stats = useMemo(() => {
     if (!query.data) return null;
     const categories = countByCategory(query.data.workitems);
-    const onlineAgents = query.data.agents.filter((agent) => asString(agent.status) === "ONLINE").length;
-    const enabledSdls = query.data.sdlcs.filter((sdlc) => asString(sdlc.status) === "ENABLED").length;
-    const activeTasks = query.data.tasks.filter((task) => asString(task.status) === "ACTIVE").length;
+    const onlineAgents = query.data.agents.filter(
+      (agent) => asString(agent.status) === "ONLINE",
+    ).length;
+    const enabledSdls = query.data.sdlcs.filter(
+      (sdlc) => asString(sdlc.status) === "ENABLED",
+    ).length;
+    const activeTasks = query.data.tasks.filter(
+      (task) => asString(task.status) === "ACTIVE",
+    ).length;
     const onlineExecutors = query.data.executors.filter(
       (executor) => asString(executor.status) === "ONLINE",
     ).length;
-    return {
-      categories,
-      onlineAgents,
-      enabledSdls,
-      activeTasks,
-      onlineExecutors,
-    };
+    return { categories, onlineAgents, enabledSdls, activeTasks, onlineExecutors };
   }, [query.data]);
 
+  const recentWorkitems = useMemo(
+    () =>
+      (query.data?.workitems ?? [])
+        .slice()
+        .sort((left, right) =>
+          String(right.gmtModified ?? "").localeCompare(String(left.gmtModified ?? "")),
+        )
+        .slice(0, compact ? 4 : 6),
+    [query.data?.workitems, compact],
+  );
+
   return (
-    <View style={{ gap: 14 }}>
+    <View style={{ gap: 12 }}>
       <SectionHeader
         title="工作区概览"
         subtitle={
@@ -195,30 +215,21 @@ export function Overview({
             : t("读取工作区状态…")
         }
         theme={theme}
-        trailing={
-          <Button
-            label="刷新"
-            theme={theme}
-            compact
-            icon="RefreshCw"
-            onPress={() => void query.refetch()}
-          />
-        }
       />
-      {query.isLoading ? <Loading theme={theme} label="汇总工作区数据…" /> : null}
+      {query.isLoading ? <Loading theme={theme} label={t("汇总工作区数据…")} /> : null}
       {query.error ? (
         <ErrorBox error={query.error} theme={theme} onRetry={() => void query.refetch()} />
       ) : null}
 
       {stats ? (
         <>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 9 }}>
             {(["NEW", "IN_PROGRESS", "PENDING_DECISION", "DONE"] as const).map((category) => (
               <StatCard
                 key={category}
-                label={statusCategoryLabel(category)}
+                label={t(statusCategoryLabel(category))}
                 value={String(stats.categories[category] ?? 0)}
-                hint="工单"
+                hint={t("工单")}
                 tone={
                   category === "DONE"
                     ? "success"
@@ -229,7 +240,11 @@ export function Overview({
                         : "muted"
                 }
                 theme={theme}
-                onPress={() => onNavigate("workitems")}
+                onPress={() =>
+                  onNavigate("workitems", {
+                    statusCategory: category,
+                  })
+                }
               />
             ))}
             <StatCard
@@ -273,15 +288,40 @@ export function Overview({
             />
           </View>
 
-          <Card theme={theme}>
-            <Text style={textStyle(theme, 12, true)}>最近更新的工单</Text>
-            <View style={{ gap: 6 }}>
-              {query.data?.workitems
-                .slice()
-                .sort((a, b) => String(b.gmtModified ?? "").localeCompare(String(a.gmtModified ?? "")))
-                .slice(0, compact ? 4 : 6)
-                .map((item) => (
-                  <Row key={asString(item.id)} gap={8}>
+          <View
+            style={{
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              borderRadius: 10,
+              backgroundColor: theme.colors.surface1,
+              padding: 12,
+              gap: 8,
+            }}
+          >
+            <Text style={textStyle(theme, 12, true)}>{t("最近更新的工单")}</Text>
+            <View style={{ gap: 5 }}>
+              {recentWorkitems.map((item) => {
+                const id = Number(item.id);
+                return (
+                  <Pressable
+                    key={asString(item.id)}
+                    accessibilityRole={onOpenWorkitem ? "button" : undefined}
+                    accessibilityLabel={t("打开工单 #{{id}}", { id: asString(item.id) })}
+                    disabled={!onOpenWorkitem || !Number.isFinite(id)}
+                    onPress={() => {
+                      if (Number.isFinite(id)) onOpenWorkitem?.(id);
+                    }}
+                    style={({ pressed }) => ({
+                      minHeight: 36,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      paddingHorizontal: 6,
+                      paddingVertical: 4,
+                      borderRadius: 6,
+                      backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+                    })}
+                  >
                     <Badge label={asString(item.statusName) || "—"} theme={theme} />
                     <Text
                       numberOfLines={1}
@@ -290,17 +330,23 @@ export function Overview({
                     >
                       #{asString(item.id)} {asString(item.title)}
                     </Text>
-                  </Row>
-                ))}
+                    {onOpenWorkitem ? (
+                      <Icon name="ChevronRight" size={14} color={theme.colors.foregroundMuted} />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
             </View>
-            <Button
-              label="打开工单列表"
-              theme={theme}
-              compact
-              icon="ArrowRight"
-              onPress={() => onNavigate("workitems")}
-            />
-          </Card>
+            <Row gap={8}>
+              <Button
+                label="打开工单列表"
+                theme={theme}
+                compact={compact}
+                icon="ArrowRight"
+                onPress={() => onNavigate("workitems")}
+              />
+            </Row>
+          </View>
         </>
       ) : null}
     </View>

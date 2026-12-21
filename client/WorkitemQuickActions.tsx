@@ -28,6 +28,8 @@ import {
   listItems,
   workitemWebUrl,
 } from "./lib";
+import { awKey, optionsKey } from "./query";
+import { useAwScope } from "./scope";
 
 export function WorkitemQuickActions({
   data,
@@ -39,6 +41,7 @@ export function WorkitemQuickActions({
   const call = useRpc(callToolRpc);
   const settings = useSettings(autowonderSettings);
   const toast = useToast();
+  const { scope } = useAwScope();
   const [busy, setBusy] = useState<string | null>(null);
   const [transitionOpen, setTransitionOpen] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
@@ -58,7 +61,7 @@ export function WorkitemQuickActions({
       : null;
 
   const templateQuery = useQuery({
-    queryKey: ["aw", workspaceId, "statusTemplate", templateId],
+    queryKey: awKey(scope, workspaceId, "status-template", templateId),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.get_status_template",
@@ -72,7 +75,7 @@ export function WorkitemQuickActions({
   });
 
   const agentsQuery = useQuery({
-    queryKey: ["aw", workspaceId, "agentsForAssign"],
+    queryKey: optionsKey(scope, workspaceId, "agents"),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_agents",
@@ -271,9 +274,17 @@ export function WorkitemQuickActions({
                 <Loading theme={theme} label="读取状态模板…" />
               ) : null}
               {templateQuery.error ? (
-                <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-                  {errorMessage(templateQuery.error)}
-                </Text>
+                <View style={{ gap: 6 }}>
+                  <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                    {errorMessage(templateQuery.error)}
+                  </Text>
+                  <Button
+                    label="重试"
+                    theme={theme}
+                    compact
+                    onPress={() => void templateQuery.refetch()}
+                  />
+                </View>
               ) : null}
               {!templateQuery.isLoading &&
               !templateQuery.error &&
@@ -374,9 +385,17 @@ export function WorkitemQuickActions({
               </Text>
               {agentsQuery.isLoading ? <Loading theme={theme} /> : null}
               {agentsQuery.error ? (
-                <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-                  {errorMessage(agentsQuery.error)}
-                </Text>
+                <View style={{ gap: 6 }}>
+                  <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                    {errorMessage(agentsQuery.error)}
+                  </Text>
+                  <Button
+                    label="重试"
+                    theme={theme}
+                    compact
+                    onPress={() => void agentsQuery.refetch()}
+                  />
+                </View>
               ) : null}
               <View style={{ gap: 7 }}>
                 {agents.map((agent) => {

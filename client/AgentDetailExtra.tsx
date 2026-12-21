@@ -7,17 +7,21 @@ import {
   Badge,
   Button,
   Card,
+  Chip,
   Divider,
   JsonBlock,
   KeyValueRows,
   Loading,
   MarkdownBlock,
   Row,
+  SearchInput,
   textStyle,
 } from "./components";
 import { Text } from "./Text";
 import { useI18n } from "./i18n";
 import { callToolRpc } from "../shared/contracts";
+import { awKey, optionsKey, useDebouncedValue } from "./query";
+import { useAwScope } from "./scope";
 import {
   asArray,
   asNumber,
@@ -47,18 +51,24 @@ export function AgentDetailExtra({
 }: DetailExtraProps) {
   const { t } = useI18n();
   const call = useRpc(callToolRpc);
+  const { scope } = useAwScope();
   const [selectedVersionNo, setSelectedVersionNo] = useState<number | null>(null);
   const [showSecrets, setShowSecrets] = useState(false);
   const [showIdentity, setShowIdentity] = useState(false);
+  const [versionKeyword, setVersionKeyword] = useState("");
+  const [versionStatus, setVersionStatus] = useState("all");
+  const debouncedVersionKeyword = useDebouncedValue(versionKeyword, 200);
 
   const agentId = asNumber(data.id);
   useEffect(() => {
     setSelectedVersionNo(null);
     setShowSecrets(false);
     setShowIdentity(false);
+    setVersionKeyword("");
+    setVersionStatus("all");
   }, [agentId]);
   const versionsQuery = useQuery({
-    queryKey: ["aw", workspaceId, "agent-versions", agentId],
+    queryKey: awKey(scope, workspaceId, "agent-versions", agentId),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.get_agent_version_status",
@@ -71,7 +81,7 @@ export function AgentDetailExtra({
     retry: 1,
   });
   const reposQuery = useQuery({
-    queryKey: ["aw", workspaceId, "agent-version-repos"],
+    queryKey: optionsKey(scope, workspaceId, "repos"),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_repos",
@@ -91,6 +101,29 @@ export function AgentDetailExtra({
         .sort((a, b) => (asNumber(b.versionNo) ?? 0) - (asNumber(a.versionNo) ?? 0)),
     [versionsQuery.data],
   );
+  const versionStatuses = useMemo(
+    () =>
+      [...new Set(versions.map((version) => asString(version.status)).filter(Boolean))],
+    [versions],
+  );
+  const filteredVersions = useMemo(() => {
+    const needle = debouncedVersionKeyword.trim().toLowerCase();
+    return versions.filter((version) => {
+      const status = asString(version.status);
+      if (versionStatus !== "all" && status !== versionStatus) return false;
+      if (!needle) return true;
+      const haystack = [
+        `v${asString(version.versionNo)}`,
+        asString(version.roleName),
+        asString(version.roleCode),
+        status,
+        displayStatus(status),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(needle);
+    });
+  }, [versions, versionStatus, debouncedVersionKeyword]);
   const repoNames = useMemo(() => {
     const map = new Map<number, string>();
     for (const repo of listItems(reposQuery.data)) {
@@ -107,7 +140,7 @@ export function AgentDetailExtra({
   }, [versions, selectedVersionNo]);
 
   const versionQuery = useQuery({
-    queryKey: ["aw", workspaceId, "agent-version", agentId, selectedVersionNo],
+    queryKey: awKey(scope, workspaceId, "agent-version", agentId, selectedVersionNo),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.get_agent_version",
@@ -178,13 +211,86 @@ export function AgentDetailExtra({
           <Text style={textStyle(theme, 12, true)}>{t("版本历史")}</Text>
           <Badge label={String(versions.length)} theme={theme} tone="accent" />
         </Row>
+        {versions.length > 0 ? (
+          <View style={{ gap: 7 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+              <View style={{ flexGrow: 1, minWidth: 160, maxWidth: 320 }}>
+                <SearchInput
+                  value={versionKeyword}
+                  onChangeText={setVersionKeyword}
+                  placeholder="搜索版本、角色或状态…"
+                  theme={theme}
+                />
+              </View>
+              {versionKeyword.trim() !== "" || versionStatus !== "all" ? (
+                <Button
+                  label="清空筛选"
+                  theme={theme}
+                  compact
+                  icon="X"
+                  onPress={() => {
+                    setVersionKeyword("");
+                    setVersionStatus("all");
+                  }}
+                />
+              ) : null}
+            </View>
+            {versionStatuses.length > 1 ? (
+              <Row gap={6}>
+                <Chip
+                  label="全部"
+                  active={versionStatus === "all"}
+                  theme={theme}
+                  onPress={() => setVersionStatus("all")}
+                />
+                {versionStatuses.map((status) => (
+                  <Chip
+                    key={status}
+                    label={displayStatus(status)}
+                    active={versionStatus === status}
+                    theme={theme}
+                    onPress={() => setVersionStatus(status)}
+                  />
+                ))}
+              </Row>
+            ) : null}
+          </View>
+        ) : null}
         {versionsQuery.isLoading ? <Loading theme={theme} /> : null}
         {versionsQuery.error ? (
-          <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
-            {errorMessage(versionsQuery.error)}
-          </Text>
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
+              {errorMessage(versionsQuery.error)}
+            </Text>
+            <Button
+              label="重试"
+              theme={theme}
+              compact
+              onPress={() => void versionsQuery.refetch()}
+            />
+          </View>
         ) : null}
-        {versions.map((item) => {
+        {!versionsQuery.isLoading && !versionsQuery.error && versions.length === 0 ? (
+          <Text style={textStyle(theme, 11, true)}>{t("暂无版本")}</Text>
+        ) : null}
+        {!versionsQuery.isLoading &&
+        !versionsQuery.error &&
+        versions.length > 0 &&
+        filteredVersions.length === 0 ? (
+          <View style={{ gap: 6 }}>
+            <Text style={textStyle(theme, 11, true)}>{t("没有匹配的版本")}</Text>
+            <Button
+              label="清空筛选"
+              theme={theme}
+              compact
+              onPress={() => {
+                setVersionKeyword("");
+                setVersionStatus("all");
+              }}
+            />
+          </View>
+        ) : null}
+        {filteredVersions.map((item) => {
           const versionNo = asNumber(item.versionNo);
           if (versionNo === undefined) return null;
           const selected = versionNo === selectedVersionNo;
@@ -193,6 +299,7 @@ export function AgentDetailExtra({
             <Pressable
               key={versionNo}
               accessibilityRole="button"
+              accessibilityLabel={`v${versionNo} ${displayStatus(status)}`}
               accessibilityState={{ selected }}
               onPress={() => setSelectedVersionNo(versionNo)}
               style={({ pressed }) => ({
@@ -247,9 +354,23 @@ export function AgentDetailExtra({
         </Row>
         {versionQuery.isLoading ? <Loading theme={theme} label="读取版本详情…" /> : null}
         {versionQuery.error ? (
-          <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
-            {errorMessage(versionQuery.error)}
-          </Text>
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
+              {errorMessage(versionQuery.error)}
+            </Text>
+            <Button
+              label="重试"
+              theme={theme}
+              compact
+              onPress={() => void versionQuery.refetch()}
+            />
+          </View>
+        ) : null}
+        {selectedVersionNo === null &&
+        !versionQuery.isLoading &&
+        !versionQuery.error &&
+        versions.length > 0 ? (
+          <Text style={textStyle(theme, 11, true)}>{t("请选择版本查看详情")}</Text>
         ) : null}
         {selectedVersionNo !== null && !versionQuery.isLoading && !versionQuery.error ? (
           <>

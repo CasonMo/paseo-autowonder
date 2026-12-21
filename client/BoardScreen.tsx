@@ -1,222 +1,70 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
-import { Text } from "./Text";
-import { useI18n } from "./i18n";
-import { WideModal } from "./WideModal";
+import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ScrollView, View } from "react-native";
 import {
   autowonderSettings,
   callToolRpc,
   listToolsRpc,
+  WORKITEM_STATUS_CATEGORIES,
   type ToolDescriptor,
 } from "../shared/contracts";
-import {
-  Badge,
-  Button,
-  Empty,
-  ErrorBox,
-  Loading,
-  Row,
-  textStyle,
-} from "./components";
 import { AllTools } from "./AllTools";
 import { ExecutionsSection } from "./ExecutionsSection";
 import { ExecutorSection } from "./ExecutorSection";
 import { MemorySection } from "./MemorySection";
 import { NotificationCenter } from "./NotificationCenter";
-import { ScheduledTaskSection } from "./ScheduledTaskSection";
 import { Overview } from "./Overview";
-import {
-  EntityDetailModal,
-  ResourceSection,
-  type ResourceDef,
-} from "./ResourceSection";
+import { ResourceSection, type ResourceDef } from "./ResourceSection";
+import { EntityDetailModal } from "./resource/EntityDetail";
+import { ScheduledTaskSection } from "./ScheduledTaskSection";
 import { SettingsPanel } from "./SettingsScreen";
 import { StatusTemplatesSection } from "./StatusTemplatesSection";
-import { WorkitemsSection } from "./WorkitemsSection";
 import { ToolRunner } from "./ToolRunner";
+import { WideModal } from "./WideModal";
+import { WorkbenchShell } from "./shell/WorkbenchShell";
+import { WorkitemsSection } from "./workitems/WorkitemsSection";
+import type { MineTab, RiskFilter, StatusFilter } from "./workitems/model";
 import { allResources, workitemResource } from "./resources";
-import {
-  asNumber,
-  asRecord,
-  asString,
-  displayStatus,
-  errorMessage,
-  listItems,
-  withAssigneeLabel,
-} from "./lib";
-import { AutoWonderMark } from "./icons";
+import { Button, Empty, ErrorBox, Loading } from "./components";
+import { useI18n } from "./i18n";
+import { asNumber, asRecord, errorMessage, listItems, withAssigneeLabel } from "./lib";
+import { DEFAULT_SECTION, resolveSectionParam } from "./navigation";
+import { boardRouteKey, isWorkspaceAvailable, resolveBoardRoute } from "./board-route";
+import { awKey, awScopeKey, settingsRevisionOf } from "./query";
+import { AwScopeProvider } from "./scope";
 
-const NAV_GROUPS: { title: string; items: { id: string; label: string }[] }[] = [
-  {
-    title: "交付",
-    items: [
-      { id: "overview", label: "总览" },
-      { id: "workitems", label: "工单" },
-      { id: "notifications", label: "通知中心" },
-      { id: "scheduled-tasks", label: "定时任务" },
-      { id: "executions", label: "执行监控" },
-    ],
-  },
-  {
-    title: "数字员工",
-    items: [
-      { id: "agents", label: "管理" },
-      { id: "executors", label: "执行器" },
-      { id: "squads", label: "小队" },
-    ],
-  },
-  {
-    title: "知识",
-    items: [
-      { id: "repos", label: "仓库" },
-      { id: "memories", label: "记忆" },
-      { id: "skills", label: "能力" },
-      { id: "categories", label: "能力分类" },
-    ],
-  },
-  {
-    title: "配置",
-    items: [
-      { id: "sdlcs", label: "SDLC 流程" },
-      { id: "status-templates", label: "状态模版" },
-    ],
-  },
-  {
-    title: "工具",
-    items: [{ id: "tools", label: "全部工具" }],
-  },
-];
-
-const NAV = NAV_GROUPS.flatMap((group) => group.items);
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return "MCP";
-  }
+interface DetailState {
+  workspaceId: number;
+  resource: ResourceDef;
+  item: Record<string, unknown>;
+  decorateItem?: (item: Record<string, unknown>) => Record<string, unknown>;
 }
 
-export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
+interface OpenError {
+  workspaceId: number;
+  workitemId: number;
+  message: string;
+}
+
+function isStatusFilter(value: string | undefined): value is StatusFilter {
+  return value === "all" || WORKITEM_STATUS_CATEGORIES.some((category) => category === value);
+}
+
+const RISK_VALUES = new Set(["stuck", "pending", "failed", "scheduled", "stale"]);
+const MINE_VALUES = new Set(["all", "pending", "created", "assigned", "watched", "commented"]);
+
+export function BoardScreen(props: PluginScreenProps) {
   const { t } = useI18n();
   const settings = useSettings(autowonderSettings);
-  const call = useRpc(callToolRpc);
-  const listTools = useRpc(listToolsRpc);
-  const queryClient = useQueryClient();
-  const scrollRef = useRef<ScrollView>(null);
-  const [active, setActive] = useState("workitems");
-  const [workspaceId, setWorkspaceId] = useState<number | null>(null);
-  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
-  const [workspaceTriggerFocused, setWorkspaceTriggerFocused] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [detail, setDetail] = useState<{
-    resource: ResourceDef;
-    item: Record<string, unknown>;
-    decorateItem?: (item: Record<string, unknown>) => Record<string, unknown>;
-  } | null>(null);
-  const [detailRunner, setDetailRunner] = useState<{
-    tool: ToolDescriptor;
-    preset: Record<string, unknown>;
-  } | null>(null);
+  const { theme, layout } = props;
   const compact = layout.compact;
-
-  useEffect(() => {
-    const section = params?.section;
-    if (section && NAV.some((item) => item.id === section)) {
-      setActive(section);
-    }
-  }, [params?.section]);
-
-  const mcpUrl = settings.status === "ready" ? settings.values.mcpUrl.trim() : "";
-  const enabled = settings.status === "ready" && mcpUrl.length > 0;
-
-  const projectsQuery = useQuery({
-    queryKey: ["aw", "projects", mcpUrl],
-    queryFn: async () => {
-      const response = await call({
-        name: "autowonder.list_projects",
-        arguments: {},
-      });
-      if (response.isError) throw new Error(response.contentText ?? "工作区加载失败");
-      return response.data;
-    },
-    enabled,
-    retry: 1,
-  });
-
-  const toolsQuery = useQuery({
-    queryKey: ["aw", "tools", mcpUrl],
-    queryFn: () => listTools({}),
-    enabled,
-    staleTime: 5 * 60_000,
-    retry: 1,
-  });
-
-  const projects = useMemo(() => listItems(projectsQuery.data), [projectsQuery.data]);
-  const tools: ToolDescriptor[] = toolsQuery.data?.tools ?? [];
-
-  useEffect(() => {
-    if (projects.length === 0) return;
-    if (workspaceId !== null && projects.some((project) => asNumber(project.id) === workspaceId)) {
-      return;
-    }
-    setWorkspaceId(asNumber(projects[0].id) ?? null);
-  }, [projects, workspaceId]);
-
-  const currentProject = projects.find((project) => asNumber(project.id) === workspaceId);
-  const serverLabel = [
-    toolsQuery.data?.serverName,
-    toolsQuery.data?.serverVersion,
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  function refreshAll() {
-    setWorkspaceMenuOpen(false);
-    void queryClient.invalidateQueries({ queryKey: ["aw"] });
-  }
-
-  function navigate(section: string) {
-    setWorkspaceMenuOpen(false);
-    setDetail(null);
-    setActive(section);
-    scrollRef.current?.scrollTo({ y: 0, animated: false });
-  }
-
-  function openDetail(
-    item: Record<string, unknown>,
-    resource: ResourceDef,
-    decorateItem?: (item: Record<string, unknown>) => Record<string, unknown>,
-  ) {
-    setDetail({ resource, item, decorateItem });
-  }
-
-  async function openWorkitemById(targetWorkspaceId: number, workitemId: number) {
-    try {
-      const response = await call({
-        name: "autowonder.get_workitem",
-        arguments: { workspaceId: targetWorkspaceId, id: workitemId },
-      });
-      if (response.isError) return;
-      setWorkspaceId(targetWorkspaceId);
-      setActive("workitems");
-      openDetail(
-        withAssigneeLabel(asRecord(response.data)),
-        workitemResource,
-      );
-    } catch {
-      // Keep the current screen when the workitem is no longer readable.
-    }
-  }
 
   if (settings.status === "loading") {
     return (
       <View style={{ flex: 1, backgroundColor: theme.colors.surface0, justifyContent: "center" }}>
-        <Loading theme={theme} label="读取 AutoWonder 配置…" />
+        <Loading theme={theme} label={t("读取 AutoWonder 配置…")} />
       </View>
     );
   }
@@ -231,369 +79,316 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
 
   if (settings.status === "invalid") {
     return (
-      <View style={{ flex: 1, backgroundColor: theme.colors.surface0, padding: 20 }}>
-        <SettingsPanel theme={theme} compact={compact} />
-      </View>
-    );
-  }
-
-  if (!mcpUrl) {
-    return (
       <ScrollView
         style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-        contentContainerStyle={{ padding: compact ? 16 : 24 }}
+        contentContainerStyle={{ padding: compact ? 16 : 24, paddingBottom: 40 }}
       >
         <SettingsPanel theme={theme} compact={compact} />
       </ScrollView>
     );
   }
 
-  return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.surface0, position: "relative" }}>
-      {workspaceMenuOpen ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("关闭工作空间菜单")}
-          onPress={() => setWorkspaceMenuOpen(false)}
-          style={{
-            position: "absolute",
-            top: 0,
-            left: compact ? 0 : 164,
-            right: 0,
-            bottom: 0,
-            zIndex: 30,
-          }}
-        />
-      ) : null}
-
-      <View
-        style={{
-          paddingHorizontal: compact ? 14 : 20,
-          paddingTop: compact ? 12 : 16,
-          paddingBottom: 10,
-          gap: 10,
-          borderBottomWidth: 1,
-          borderBottomColor: theme.colors.border,
-          backgroundColor: theme.colors.surface0,
-          zIndex: 40,
-        }}
+  const mcpUrl = settings.values.mcpUrl.trim();
+  if (!mcpUrl) {
+    return (
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+        contentContainerStyle={{ padding: compact ? 16 : 24, paddingBottom: 40 }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: compact ? 6 : 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 9, flex: 1 }}>
-            <AutoWonderMark size={compact ? 24 : 34} color={theme.colors.accent} />
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text
-                numberOfLines={1}
-                style={{
-                  color: theme.colors.foreground,
-                  fontSize: compact ? 16 : 21,
-                  fontWeight: "600",
-                }}
-              >
-                AutoWonder
-              </Text>
-              <Text numberOfLines={1} translate={false} style={textStyle(theme, 12, true)}>
-                {t("工作台 · {{server}} · {{count}} 个工具 · {{host}}", {
-                  server: serverLabel || "MCP",
-                  count: tools.length,
-                  host: hostOf(mcpUrl),
-                })}
-              </Text>
-            </View>
-          </View>
+        <SettingsPanel theme={theme} compact={compact} />
+      </ScrollView>
+    );
+  }
 
-          {compact ? (
-          <View style={{ position: "relative", zIndex: 50 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("切换工作空间")}
-              accessibilityState={{ expanded: workspaceMenuOpen }}
-              disabled={projects.length === 0}
-              hitSlop={6}
-              onFocus={() => setWorkspaceTriggerFocused(true)}
-              onBlur={() => setWorkspaceTriggerFocused(false)}
-              onPress={() => setWorkspaceMenuOpen((value) => !value)}
-              style={({ pressed }) => ({
-                maxWidth: compact ? 148 : 240,
-                height: 32,
-                paddingHorizontal: compact ? 8 : 10,
-                paddingVertical: 0,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor:
-                  workspaceMenuOpen || workspaceTriggerFocused
-                    ? theme.colors.accent
-                    : theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: compact ? 5 : 7,
-                opacity: pressed || projects.length === 0 ? 0.7 : 1,
-              })}
-            >
-              <View
-                style={{
-                  flexShrink: 1,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <Text
-                  numberOfLines={1}
-                  translate={false}
-                  style={{
-                    color: theme.colors.foreground,
-                    fontSize: 12,
-                    fontWeight: "600",
-                    flexShrink: 1,
-                  }}
-                >
-                  {currentProject
-                    ? asString(currentProject.name)
-                    : t("工作空间")}
-                </Text>
-                {currentProject ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                    <View
-                      style={{
-                        width: 4,
-                        height: 4,
-                        borderRadius: 2,
-                        backgroundColor:
-                          asString(currentProject.accessLevel) === "ADMIN"
-                            ? theme.colors.statusSuccess
-                            : asString(currentProject.accessLevel) === "READ_WRITE"
-                              ? theme.colors.accent
-                              : theme.colors.foregroundMuted,
-                      }}
-                    />
-                    <Text numberOfLines={1} style={textStyle(theme, 11, true)}>
-                      {displayStatus(asString(currentProject.accessLevel))}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-              <Icon
-                name={workspaceMenuOpen ? "ChevronUp" : "ChevronDown"}
-                size={13}
-                color={theme.colors.foregroundMuted}
-              />
-            </Pressable>
+  const scope = awScopeKey(props.host.id, settingsRevisionOf(settings));
+  return <WorkbenchContent {...props} scope={scope} />;
+}
 
-            {workspaceMenuOpen ? (
-              <View
-                style={{
-                  position: "absolute",
-                  top: 38,
-                  right: 0,
-                  width: compact ? 236 : 280,
-                  maxHeight: 340,
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: theme.colors.border,
-                  backgroundColor: theme.colors.surface1,
-                  paddingVertical: 6,
-                  shadowColor: "#000000",
-                  shadowOpacity: 0.18,
-                  shadowRadius: 14,
-                  shadowOffset: { width: 0, height: 6 },
-                  elevation: 8,
-                }}
-              >
-                <Text
-                  style={{
-                    color: theme.colors.foregroundMuted,
-                    fontSize: 10,
-                    paddingHorizontal: 12,
-                    paddingVertical: 5,
-                  }}
-                >
-                  切换工作空间
-                </Text>
-                <ScrollView style={{ maxHeight: 300 }} nestedScrollEnabled>
-                  {projects.map((project) => {
-                    const id = asNumber(project.id);
-                    if (id === undefined) return null;
-                    const selected = id === workspaceId;
-                    return (
-                      <Pressable
-                        key={id}
-                        accessibilityRole="button"
-                        accessibilityLabel={asString(project.name)}
-                        accessibilityState={{ selected }}
-                        onPress={() => {
-                          setWorkspaceId(id);
-                          setWorkspaceMenuOpen(false);
-                          setDetail(null);
-                        }}
-                        style={({ pressed }) => ({
-                          paddingHorizontal: 12,
-                          paddingVertical: 9,
-                          gap: 3,
-                          backgroundColor: selected
-                            ? theme.colors.surface2
-                            : pressed
-                              ? theme.colors.surface2
-                              : "transparent",
-                        })}
-                      >
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                          <Text
-                            numberOfLines={1}
-                            translate={false}
-                            style={{
-                              color: theme.colors.foreground,
-                              fontSize: 13,
-                              fontWeight: selected ? "600" : "400",
-                              flex: 1,
-                            }}
-                          >
-                            {asString(project.name)}
-                          </Text>
-                          {selected ? (
-                            <Icon name="Check" size={14} color={theme.colors.accent} />
-                          ) : null}
-                        </View>
-                        <Text
-                          numberOfLines={1}
-                          translate={false}
-                          style={textStyle(theme, 11, true)}
-                        >
-                          {t(displayStatus(asString(project.accessLevel)))}
-                          {asString(project.description)
-                            ? ` · ${asString(project.description)}`
-                            : ""}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            ) : null}
-          </View>
-          ) : null}
+function WorkbenchContent({
+  theme,
+  layout,
+  params,
+  scope,
+}: PluginScreenProps & { scope: string }) {
+  const { t } = useI18n();
+  const call = useRpc(callToolRpc);
+  const listTools = useRpc(listToolsRpc);
+  const queryClient = useQueryClient();
+  const compact = layout.compact;
+  const scrollRef = useRef<ScrollView>(null);
+  const openRequestRef = useRef(0);
+  const handledRouteRef = useRef<string | null>(null);
+  const [active, setActive] = useState(() => resolveSectionParam(params?.section) ?? DEFAULT_SECTION);
+  const [workspaceId, setWorkspaceId] = useState<number | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [detail, setDetail] = useState<DetailState | null>(null);
+  const [detailRunner, setDetailRunner] = useState<{
+    tool: ToolDescriptor;
+    preset: Record<string, unknown>;
+  } | null>(null);
+  const [drilldown, setDrilldown] = useState<{
+    section: string;
+    params: Record<string, string>;
+    nonce: number;
+  } | null>(null);
+  const [opening, setOpening] = useState<{ workspaceId: number; workitemId: number } | null>(null);
+  const [openError, setOpenError] = useState<OpenError | null>(null);
 
-          <Button
-            label="设置"
-            theme={theme}
-            compact
-            icon="Settings"
-            iconOnly={compact}
-            onPress={() => {
-              setWorkspaceMenuOpen(false);
-              setSettingsOpen(true);
-            }}
-          />
-          <Button
-            label="刷新"
-            theme={theme}
-            compact
-            icon="RefreshCw"
-            iconOnly={compact}
-            onPress={refreshAll}
-          />
-        </View>
-      </View>
+  const projectsQuery = useQuery({
+    queryKey: awKey(scope, "projects"),
+    queryFn: async () => {
+      const response = await call({ name: "autowonder.list_projects", arguments: {} });
+      if (response.isError) throw new Error(response.contentText ?? t("工作区加载失败"));
+      return response.data;
+    },
+    retry: 1,
+  });
 
-      <View style={{ flex: 1, flexDirection: compact ? "column" : "row" }}>
-        {compact ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={{
-              flexGrow: 0,
-              borderBottomWidth: 1,
-              borderBottomColor: theme.colors.border,
-              backgroundColor: theme.colors.surface1,
-            }}
-            contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 8, gap: 6 }}
-          >
-            {NAV.map((item) => (
-              <NavChip
-                key={item.id}
-                label={item.label}
-                active={active === item.id}
-                theme={theme}
-                onPress={() => navigate(item.id)}
-              />
-            ))}
-          </ScrollView>
-        ) : (
-          <View
-            style={{
-              width: 164,
-              flexGrow: 0,
-              flexShrink: 0,
-              zIndex: workspaceMenuOpen ? 50 : 0,
-              borderRightWidth: 1,
-              borderRightColor: theme.colors.border,
-              backgroundColor: theme.colors.surface1,
-            }}
-          >
-            <View
-              style={{
-                paddingHorizontal: 9,
-                paddingTop: 9,
-                paddingBottom: 7,
-                zIndex: workspaceMenuOpen ? 60 : 0,
-              }}
-            >
-              <WorkspaceSwitcher
-                projects={projects}
-                currentProject={currentProject}
-                workspaceId={workspaceId}
-                theme={theme}
-                compact={false}
-                open={workspaceMenuOpen}
-                onOpenChange={setWorkspaceMenuOpen}
-                onSelect={(id) => {
-                  setWorkspaceId(id);
-                  setWorkspaceMenuOpen(false);
-                  setDetail(null);
-                }}
-              />
-            </View>
-            <View style={{ height: 1, backgroundColor: theme.colors.border }} />
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 9, gap: 3 }}>
-              {NAV_GROUPS.map((group, groupIndex) => (
-                <View key={group.title} style={{ gap: 3, marginTop: groupIndex === 0 ? 0 : 10 }}>
-                  <Text
-                    style={{
-                      color: theme.colors.foregroundMuted,
-                      fontSize: 10,
-                      paddingHorizontal: 11,
-                      paddingVertical: 4,
-                      textTransform: "uppercase",
-                      letterSpacing: 0.5,
-                    }}
-                  >
-                    {group.title}
-                  </Text>
-                  {group.items.map((item) => (
-                    <NavRow
-                      key={item.id}
-                      label={item.label}
-                      active={active === item.id}
-                      theme={theme}
-                      onPress={() => navigate(item.id)}
-                    />
-                  ))}
-                </View>
-              ))}
-            </ScrollView>
-          </View>
-        )}
+  const toolsQuery = useQuery({
+    queryKey: awKey(scope, "tools"),
+    queryFn: () => listTools({}),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
 
+  const projects = useMemo(() => listItems(projectsQuery.data), [projectsQuery.data]);
+  const tools: ToolDescriptor[] = toolsQuery.data?.tools ?? [];
+  const currentProject = projects.find((project) => asNumber(project.id) === workspaceId);
+  const serverLabel = [toolsQuery.data?.serverName, toolsQuery.data?.serverVersion]
+    .filter(Boolean)
+    .join(" ");
+  const fetchingCount = useIsFetching({ queryKey: ["aw", scope] });
+
+  function cancelPendingOpen() {
+    openRequestRef.current += 1;
+    setOpening(null);
+    setOpenError(null);
+  }
+
+  useEffect(() => {
+    cancelPendingOpen();
+    setWorkspaceId(null);
+    setDetail(null);
+    setDetailRunner(null);
+    setDrilldown(null);
+  }, [scope]);
+
+  useEffect(() => {
+    const section = resolveSectionParam(params?.section);
+    if (!section) return;
+    setActive(section);
+    cancelPendingOpen();
+    setDetail(null);
+    setDetailRunner(null);
+    setDrilldown(null);
+  }, [params?.section]);
+
+  useEffect(() => {
+    if (projectsQuery.isLoading || projectsQuery.isError) return;
+    const stillValid =
+      workspaceId !== null && projects.some((project) => asNumber(project.id) === workspaceId);
+    if (stillValid) return;
+    if (workspaceId !== null) {
+      // The selected workspace disappeared or lost access: close anything bound to it.
+      cancelPendingOpen();
+      setDetail(null);
+      setDetailRunner(null);
+      setDrilldown(null);
+    }
+    if (projects.length > 0) {
+      setWorkspaceId(asNumber(projects[0]?.id) ?? null);
+    } else {
+      setWorkspaceId(null);
+    }
+  }, [projects, workspaceId, projectsQuery.isLoading, projectsQuery.isError]);
+
+  const openWorkitemById = useCallback(
+    async (targetWorkspaceId: number, workitemId: number) => {
+      if (
+        !projectsQuery.isLoading &&
+        !isWorkspaceAvailable(projects, targetWorkspaceId)
+      ) {
+        setOpening(null);
+        setOpenError({
+          workspaceId: targetWorkspaceId,
+          workitemId,
+          message: t("目标工作区不可用或无权限"),
+        });
+        return;
+      }
+      const requestToken = ++openRequestRef.current;
+      setOpening({ workspaceId: targetWorkspaceId, workitemId });
+      setOpenError(null);
+      try {
+        const response = await call({
+          name: "autowonder.get_workitem",
+          arguments: { workspaceId: targetWorkspaceId, id: workitemId },
+        });
+        if (response.isError) {
+          throw new Error(response.contentText ?? t("工单加载失败"));
+        }
+        if (requestToken !== openRequestRef.current) return;
+        setWorkspaceId(targetWorkspaceId);
+        setActive("workitems");
+        setDrilldown(null);
+        setDetail({
+          workspaceId: targetWorkspaceId,
+          resource: workitemResource,
+          item: withAssigneeLabel(asRecord(response.data)),
+          decorateItem: withAssigneeLabel,
+        });
+        setOpening(null);
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+      } catch (error) {
+        if (requestToken !== openRequestRef.current) return;
+        setOpening(null);
+        setOpenError({
+          workspaceId: targetWorkspaceId,
+          workitemId,
+          message: errorMessage(error),
+        });
+      }
+    },
+    [call, projects, projectsQuery.isLoading, t],
+  );
+
+  useEffect(() => {
+    if (projectsQuery.isLoading || projectsQuery.isError) return;
+    const routeKey = boardRouteKey(params);
+    if (!routeKey || handledRouteRef.current === routeKey) return;
+    handledRouteRef.current = routeKey;
+
+    const target = resolveBoardRoute(params, workspaceId);
+    const rawWorkitemId = params?.workitemId;
+    const rawWorkspaceId = params?.workspaceId;
+    if (target.workspaceId !== null && !isWorkspaceAvailable(projects, target.workspaceId)) {
+      if (target.workitemId !== null) {
+        setOpenError({
+          workspaceId: target.workspaceId,
+          workitemId: target.workitemId,
+          message: t("目标工作区不可用或无权限"),
+        });
+      }
+      return;
+    }
+    if (target.workspaceId !== null && rawWorkspaceId !== undefined && rawWorkitemId === undefined) {
+      setWorkspaceId(target.workspaceId);
+      return;
+    }
+    if (target.workspaceId !== null && target.workitemId !== null) {
+      void openWorkitemById(target.workspaceId, target.workitemId);
+    }
+  }, [
+    params,
+    workspaceId,
+    projects,
+    projectsQuery.isLoading,
+    projectsQuery.isError,
+    openWorkitemById,
+  ]);
+
+  const closeDetail = useCallback(() => {
+    openRequestRef.current += 1;
+    setOpening(null);
+    setDetail(null);
+  }, []);
+
+  const openDetail = useCallback(
+    (
+      item: Record<string, unknown>,
+      resource: ResourceDef,
+      decorateItem?: (entry: Record<string, unknown>) => Record<string, unknown>,
+    ) => {
+      if (workspaceId === null) return;
+      cancelPendingOpen();
+      setDetail({ workspaceId, resource, item, decorateItem });
+    },
+    [workspaceId],
+  );
+
+  const openWorkitemDetail = useCallback(
+    (item: Record<string, unknown>) => {
+      openDetail(item, workitemResource, withAssigneeLabel);
+    },
+    [openDetail],
+  );
+
+  const navigate = useCallback((section: string, nextParams?: Record<string, string>) => {
+    cancelPendingOpen();
+    setDetail(null);
+    setDetailRunner(null);
+    setActive(section);
+    setDrilldown(nextParams ? { section, params: nextParams, nonce: Date.now() } : null);
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, []);
+
+  function selectWorkspace(id: number) {
+    cancelPendingOpen();
+    setDetail(null);
+    setDetailRunner(null);
+    setDrilldown(null);
+    setWorkspaceId(id);
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }
+
+  function refreshAll() {
+    void queryClient.invalidateQueries({ queryKey: ["aw", scope] });
+  }
+
+  function closeDetailRunner() {
+    setDetailRunner(null);
+  }
+
+  const drilldownActive =
+    drilldown && drilldown.section === active ? drilldown.params : undefined;
+  const initialStatusFilter =
+    drilldownActive?.statusCategory && isStatusFilter(drilldownActive.statusCategory)
+      ? drilldownActive.statusCategory
+      : undefined;
+  const initialRiskFilter =
+    drilldownActive?.risk && RISK_VALUES.has(drilldownActive.risk)
+      ? (drilldownActive.risk as RiskFilter)
+      : undefined;
+  const initialMineTab =
+    drilldownActive?.mineTab && MINE_VALUES.has(drilldownActive.mineTab)
+      ? (drilldownActive.mineTab as MineTab)
+      : undefined;
+
+  return (
+    <AwScopeProvider scope={scope} workspaceId={workspaceId}>
+      <WorkbenchShell
+        theme={theme}
+        compact={compact}
+        serverLabel={serverLabel}
+        toolCount={tools.length}
+        projects={projects}
+        workspaceId={workspaceId}
+        currentProject={currentProject}
+        active={active}
+        onNavigate={navigate}
+        onSelectWorkspace={selectWorkspace}
+        onRefresh={refreshAll}
+        refreshing={fetchingCount > 0}
+        onOpenSettings={() => setSettingsOpen(true)}
+      >
         <ScrollView
           ref={scrollRef}
           style={{ flex: 1, minWidth: 0 }}
           contentContainerStyle={{
-            padding: compact ? 14 : 22,
+            padding: compact ? 12 : 18,
             paddingBottom: compact ? 32 : 48,
+            gap: 12,
           }}
         >
-          {projectsQuery.isLoading ? <Loading theme={theme} label="读取工作区…" /> : null}
+          {openError ? (
+            <ErrorBox
+              error={new Error(openError.message)}
+              theme={theme}
+              onRetry={() => void openWorkitemById(openError.workspaceId, openError.workitemId)}
+            />
+          ) : null}
+          {opening ? <Loading theme={theme} label={t("打开工单…")} /> : null}
+          {projectsQuery.isLoading ? <Loading theme={theme} label={t("读取工作区…")} /> : null}
           {projectsQuery.error ? (
             <ErrorBox
               error={projectsQuery.error}
@@ -603,9 +398,9 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
           ) : null}
           {toolsQuery.error ? (
             <ErrorBox
-              error={t("工具清单加载失败：{{error}}", {
-                error: errorMessage(toolsQuery.error),
-              })}
+              error={new Error(
+                t("工具清单加载失败：{{error}}", { error: errorMessage(toolsQuery.error) }),
+              )}
               theme={theme}
               onRetry={() => void toolsQuery.refetch()}
             />
@@ -622,26 +417,32 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
             />
           ) : null}
 
-          {workspaceId !== null ? (
-            <>
+          {workspaceId !== null && !projectsQuery.isLoading && !projectsQuery.error ? (
+            <View key={`${scope}:${workspaceId}`} style={{ gap: 12 }}>
               {active === "overview" ? (
                 <Overview
                   workspaceId={workspaceId}
                   theme={theme}
                   compact={compact}
                   onNavigate={navigate}
+                  onOpenWorkitem={(id) => void openWorkitemById(workspaceId, id)}
                 />
               ) : null}
               {active === "workitems" ? (
                 <WorkitemsSection
-                  key={workspaceId}
+                  key={`workitems-${workspaceId}-${
+                    drilldownActive
+                      ? JSON.stringify(drilldownActive) + (drilldown?.nonce ?? 0)
+                      : "default"
+                  }`}
                   workspaceId={workspaceId}
                   theme={theme}
                   compact={compact}
                   tools={tools}
-                  onOpenDetail={(item) =>
-                    openDetail(item, workitemResource, withAssigneeLabel)
-                  }
+                  onOpenDetail={openWorkitemDetail}
+                  initialStatusFilter={initialStatusFilter}
+                  initialRiskFilter={initialRiskFilter ?? null}
+                  initialMineTab={initialMineTab}
                 />
               ) : null}
               {active === "notifications" ? (
@@ -715,39 +516,22 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
                     resource.id !== "executors",
                 )
                 .map((resource) =>
-                active === resource.id ? (
-                  <ResourceSection
-                    key={`${resource.id}-${workspaceId}`}
-                    resource={resource}
-                    workspaceId={workspaceId}
-                    theme={theme}
-                    compact={compact}
-                    tools={tools}
-                    onOpenDetail={openDetail}
-                  />
-                ) : null,
-              )}
-            </>
+                  active === resource.id ? (
+                    <ResourceSection
+                      key={resource.id}
+                      resource={resource}
+                      workspaceId={workspaceId}
+                      theme={theme}
+                      compact={compact}
+                      tools={tools}
+                      onOpenDetail={openDetail}
+                    />
+                  ) : null,
+                )}
+            </View>
           ) : null}
         </ScrollView>
-      </View>
-
-      {currentProject ? (
-        <View
-          style={{
-            paddingHorizontal: 14,
-            paddingVertical: 6,
-            borderTopWidth: 1,
-            borderTopColor: theme.colors.border,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-          }}
-        >
-          <Badge label="已连接" theme={theme} tone="success" />
-          <Text style={textStyle(theme, 11, true)}>通过 MCP 实时读写</Text>
-        </View>
-      ) : null}
+      </WorkbenchShell>
 
       <WideModal
         title={t("AutoWonder 设置")}
@@ -761,337 +545,46 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
           compact={compact}
           showHeader={false}
           onSaved={() => {
-            refreshAll();
+            scrollRef.current?.scrollTo({ y: 0, animated: false });
           }}
         />
       </WideModal>
 
-      {detail && workspaceId !== null ? (
-        <View
-          style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            zIndex: 100,
-            backgroundColor: "rgba(0, 0, 0, 0.45)",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: compact ? 8 : 24,
+      {detail && detail.workspaceId === workspaceId ? (
+        <EntityDetailModal
+          key={`${scope}:${detail.workspaceId}:${detail.resource.id}:${String(detail.item.id)}`}
+          open
+          item={detail.item}
+          resource={detail.resource}
+          workspaceId={detail.workspaceId}
+          theme={theme}
+          compact={compact}
+          tools={tools}
+          decorateItem={detail.decorateItem}
+          onClose={closeDetail}
+          onAction={(toolName, preset) => {
+            const tool = tools.find((candidate) => candidate.name === toolName);
+            if (!tool) return;
+            cancelPendingOpen();
+            setDetail(null);
+            setDetailRunner({
+              tool,
+              preset: { workspaceId: detail.workspaceId, ...preset },
+            });
           }}
-        >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("关闭工单详情")}
-            onPress={() => setDetail(null)}
-            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
-          />
-          <EntityDetailModal
-            open
-            inline
-            item={detail.item}
-            resource={detail.resource}
-            workspaceId={workspaceId}
-            theme={theme}
-            compact={compact}
-            tools={tools}
-            decorateItem={detail.decorateItem}
-            onClose={() => setDetail(null)}
-            onAction={(toolName, preset) => {
-              const tool = tools.find((candidate) => candidate.name === toolName);
-              if (!tool) return;
-              setDetail(null);
-              setDetailRunner({ tool, preset: { workspaceId, ...preset } });
-            }}
-          />
-        </View>
+        />
       ) : null}
 
       {detailRunner ? (
         <ToolRunner
+          key={`${scope}:${workspaceId}:${detailRunner.tool.name}`}
           open
           tool={detailRunner.tool}
           preset={detailRunner.preset}
           theme={theme}
-          onClose={() => setDetailRunner(null)}
-          onSuccess={() => {
-            void queryClient.invalidateQueries({ queryKey: ["aw"] });
-          }}
+          onClose={closeDetailRunner}
         />
       ) : null}
-    </View>
-  );
-}
-
-function WorkspaceSwitcher({
-  projects,
-  currentProject,
-  workspaceId,
-  theme,
-  compact,
-  open,
-  onOpenChange,
-  onSelect,
-}: {
-  projects: Record<string, unknown>[];
-  currentProject: Record<string, unknown> | undefined;
-  workspaceId: number | null;
-  theme: PluginScreenProps["theme"];
-  compact: boolean;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSelect: (id: number) => void;
-}) {
-  const [focused, setFocused] = useState(false);
-  const { t } = useI18n();
-  const access = asString(currentProject?.accessLevel);
-  const accessColor =
-    access === "ADMIN"
-      ? theme.colors.statusSuccess
-      : access === "READ_WRITE"
-        ? theme.colors.accent
-        : theme.colors.foregroundMuted;
-  return (
-    <View style={{ position: "relative", zIndex: open ? 60 : 1 }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("切换工作空间")}
-        accessibilityState={{ expanded: open }}
-        disabled={projects.length === 0}
-        hitSlop={6}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        onPress={() => onOpenChange(!open)}
-        style={({ pressed }) => ({
-          width: "100%",
-          height: 32,
-          paddingHorizontal: 8,
-          borderRadius: 8,
-          borderWidth: 1,
-          borderColor: open || focused ? theme.colors.accent : theme.colors.border,
-          backgroundColor: theme.colors.surface1,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 5,
-          opacity: pressed || projects.length === 0 ? 0.7 : 1,
-        })}
-      >
-        <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 5 }}>
-          <Text
-            numberOfLines={1}
-            translate={false}
-            style={{
-              color: theme.colors.foreground,
-              fontSize: 12,
-              fontWeight: "600",
-              flexShrink: 1,
-            }}
-          >
-            {currentProject
-              ? asString(currentProject.name)
-              : t("工作空间")}
-          </Text>
-          {currentProject ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-              <View
-                style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: accessColor }}
-              />
-              <Text numberOfLines={1} style={textStyle(theme, 11, true)}>
-                {displayStatus(access)}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-        <Icon
-          name={open ? "ChevronUp" : "ChevronDown"}
-          size={13}
-          color={theme.colors.foregroundMuted}
-        />
-      </Pressable>
-
-      {open ? (
-        <View
-          style={{
-            position: "absolute",
-            top: 38,
-            left: 0,
-            zIndex: 100,
-            width: compact ? 236 : 280,
-            maxHeight: 340,
-            borderRadius: 10,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            backgroundColor: theme.colors.surface1,
-            paddingVertical: 6,
-            shadowColor: "#000000",
-            shadowOpacity: 0.18,
-            shadowRadius: 14,
-            shadowOffset: { width: 0, height: 6 },
-            elevation: 8,
-          }}
-        >
-          <Text
-            style={{
-              color: theme.colors.foregroundMuted,
-              fontSize: 10,
-              paddingHorizontal: 12,
-              paddingVertical: 5,
-            }}
-          >
-            切换工作空间
-          </Text>
-          <ScrollView style={{ maxHeight: 300 }} nestedScrollEnabled>
-            {projects.map((project) => {
-              const id = asNumber(project.id);
-              if (id === undefined) return null;
-              const selected = id === workspaceId;
-              return (
-                <Pressable
-                  key={id}
-                  accessibilityRole="button"
-                  accessibilityLabel={asString(project.name)}
-                  accessibilityState={{ selected }}
-                  onPress={() => onSelect(id)}
-                  style={({ pressed }) => ({
-                    paddingHorizontal: 12,
-                    paddingVertical: 9,
-                    gap: 3,
-                    backgroundColor: selected
-                      ? theme.colors.surface2
-                      : pressed
-                        ? theme.colors.surface2
-                        : "transparent",
-                  })}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <Text
-                      numberOfLines={1}
-                      translate={false}
-                      style={{
-                        color: theme.colors.foreground,
-                        fontSize: 13,
-                        fontWeight: selected ? "600" : "400",
-                        flex: 1,
-                      }}
-                    >
-                      {asString(project.name)}
-                    </Text>
-                    {selected ? (
-                      <Icon name="Check" size={14} color={theme.colors.accent} />
-                    ) : null}
-                  </View>
-                  <Text
-                    numberOfLines={1}
-                    translate={false}
-                    style={textStyle(theme, 11, true)}
-                  >
-                    {t(displayStatus(asString(project.accessLevel)))}
-                    {asString(project.description)
-                      ? ` · ${asString(project.description)}`
-                      : ""}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-function NavRow({
-  label,
-  active,
-  theme,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  theme: PluginScreenProps["theme"];
-  onPress: () => void;
-}) {
-  const [focused, setFocused] = useState(false);
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      hitSlop={6}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        paddingHorizontal: 11,
-        paddingLeft: 14,
-        paddingVertical: 9,
-        borderRadius: 7,
-        backgroundColor: active || focused ? theme.colors.surface2 : "transparent",
-        opacity: pressed ? 0.75 : 1,
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 7,
-      })}
-    >
-      <View
-        style={{
-          width: 3,
-          height: 16,
-          borderRadius: 2,
-          backgroundColor: active ? theme.colors.accent : "transparent",
-        }}
-      />
-      <Text
-        style={{
-          color: active ? theme.colors.accent : theme.colors.foregroundMuted,
-          fontSize: 13,
-          fontWeight: active ? "600" : "400",
-          flex: 1,
-        }}
-      >
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
-
-function NavChip({
-  label,
-  active,
-  theme,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  theme: PluginScreenProps["theme"];
-  onPress: () => void;
-}) {
-  const [focused, setFocused] = useState(false);
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      hitSlop={8}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
-      onPress={onPress}
-      style={{
-        paddingHorizontal: 12,
-        paddingVertical: 7,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: active || focused ? theme.colors.accent : theme.colors.border,
-        backgroundColor: active ? theme.colors.accent : theme.colors.surface0,
-      }}
-    >
-      <Text
-        style={{
-          color: active ? theme.colors.accentForeground : theme.colors.foreground,
-          fontSize: 12,
-        }}
-      >
-        {label}
-      </Text>
-    </Pressable>
+    </AwScopeProvider>
   );
 }

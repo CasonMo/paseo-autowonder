@@ -28,6 +28,8 @@ import {
   formatDateTime,
   listItems,
 } from "./lib";
+import { awKey } from "./query";
+import { useAwScope } from "./scope";
 
 interface DownloadedDocument {
   id?: number;
@@ -71,6 +73,7 @@ export function WorkitemDocuments({
   const preview = useRpc(previewWorkitemDocumentRpc);
   const settings = useSettings(autowonderSettings);
   const toast = useToast();
+  const { scope } = useAwScope();
   const [busy, setBusy] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [consentOpen, setConsentOpen] = useState(false);
@@ -79,7 +82,7 @@ export function WorkitemDocuments({
   const [deleteId, setDeleteId] = useState<number | null>(null);
 
   const documentsQuery = useQuery({
-    queryKey: ["aw", workspaceId, "workitem-documents", workitemId],
+    queryKey: awKey(scope, workspaceId, "workitem-documents", workitemId),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_workitem_documents",
@@ -95,6 +98,7 @@ export function WorkitemDocuments({
     settings.status === "ready" && settings.values.documentCliConsent;
 
   async function runDownload(fileName?: string, allowConsent = false) {
+    if (busy !== null) return;
     setBusy("download");
     try {
       const response = await download({ workspaceId, workitemId, fileName });
@@ -131,6 +135,7 @@ export function WorkitemDocuments({
   }
 
   async function runPreview(fileName: string, allowConsent = false) {
+    if (busy !== null) return;
     setBusy("preview");
     try {
       const response = await preview({ workspaceId, workitemId, fileName });
@@ -195,6 +200,7 @@ export function WorkitemDocuments({
       toast.show(t("再点一次删除"), { variant: "warning" });
       return;
     }
+    if (busy !== null) return;
     setBusy(`delete-${artifactId}`);
     try {
       const response = await call({
@@ -243,9 +249,17 @@ export function WorkitemDocuments({
 
         {documentsQuery.isLoading ? <Loading theme={theme} label="读取文档…" /> : null}
         {documentsQuery.error ? (
-          <Text translate={false} style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
-            {errorMessage(documentsQuery.error)}
-          </Text>
+          <View style={{ gap: 6 }}>
+            <Text translate={false} style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
+              {errorMessage(documentsQuery.error)}
+            </Text>
+            <Button
+              label="重试"
+              theme={theme}
+              compact
+              onPress={() => void documentsQuery.refetch()}
+            />
+          </View>
         ) : null}
         {!documentsQuery.isLoading && !documentsQuery.error && documents.length === 0 ? (
           <Text style={textStyle(theme, 11, true)}>暂无附件。</Text>

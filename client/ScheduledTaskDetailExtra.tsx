@@ -28,6 +28,9 @@ import {
   formatDateTime,
   listItems,
 } from "./lib";
+import { awKey } from "./query";
+import { useAwScope } from "./scope";
+import { resolveRunVersion, runTransitionAvailable } from "./scheduled-tasks/model";
 
 function formatSize(value: unknown): string {
   const bytes = asNumber(value);
@@ -47,23 +50,29 @@ export function ScheduledTaskDetailExtra({
   const { t } = useI18n();
   const call = useRpc(callToolRpc);
   const toast = useToast();
+  const { scope } = useAwScope();
   const taskId = asNumber(data.id);
-  const taskVersion = asNumber(data.version);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmCancelRun, setConfirmCancelRun] = useState(false);
 
   useEffect(() => {
     setSelectedRunId(null);
     setComment("");
+    setConfirmCancelRun(false);
   }, [taskId]);
+
+  useEffect(() => {
+    setConfirmCancelRun(false);
+  }, [selectedRunId]);
 
   const embeddedRuns = useMemo(
     () => asArray(data.recentRuns).map(asRecord),
     [data.recentRuns],
   );
   const runsQuery = useQuery({
-    queryKey: ["aw", workspaceId, "scheduled-task-runs", taskId],
+    queryKey: awKey(scope, workspaceId, "scheduled-task-runs", taskId),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_scheduled_task_runs",
@@ -84,7 +93,7 @@ export function ScheduledTaskDetailExtra({
   }, [runs, selectedRunId]);
 
   const runQuery = useQuery({
-    queryKey: ["aw", workspaceId, "scheduled-task-run", selectedRunId],
+    queryKey: awKey(scope, workspaceId, "scheduled-task-run", selectedRunId),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.get_scheduled_task_run",
@@ -105,6 +114,8 @@ export function ScheduledTaskDetailExtra({
   });
 
   const run = asRecord(runQuery.data);
+  const selectedRun = runs.find((item) => asNumber(item.id) === selectedRunId);
+  const runVersion = resolveRunVersion(run, selectedRun);
   const health = asRecord(data.health);
   const documents = asArray(data.documents).map(asRecord);
   const events = asArray(run.events).map(asRecord);
@@ -114,7 +125,14 @@ export function ScheduledTaskDetailExtra({
   const runStatus = asString(run.status);
 
   async function transition(action: string) {
-    if (taskId === undefined || taskVersion === undefined || selectedRunId === null) return;
+    if (taskId === undefined || selectedRunId === null || runVersion === undefined) return;
+    if (busy !== null) return;
+    if (action === "cancel-run" && !confirmCancelRun) {
+      setConfirmCancelRun(true);
+      toast.show(t("再点一次确认"), { variant: "warning" });
+      return;
+    }
+    if (action !== "cancel-run") setConfirmCancelRun(false);
     setBusy(action);
     try {
       const response = await call({
@@ -123,7 +141,7 @@ export function ScheduledTaskDetailExtra({
           workspaceId,
           id: taskId,
           action,
-          version: taskVersion,
+          version: runVersion,
           runId: selectedRunId,
         },
       });
@@ -132,6 +150,7 @@ export function ScheduledTaskDetailExtra({
         return;
       }
       toast.show(t("操作已提交"), { variant: "success" });
+      setConfirmCancelRun(false);
       void runQuery.refetch();
       onChanged();
     } catch (error) {
@@ -214,11 +233,19 @@ export function ScheduledTaskDetailExtra({
         </Row>
         {runsQuery.isLoading ? <Loading theme={theme} /> : null}
         {runsQuery.error ? (
-          <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
-            {errorMessage(runsQuery.error)}
-          </Text>
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
+              {errorMessage(runsQuery.error)}
+            </Text>
+            <Button
+              label="重试"
+              theme={theme}
+              compact
+              onPress={() => void runsQuery.refetch()}
+            />
+          </View>
         ) : null}
-        {runs.length === 0 ? (
+        {!runsQuery.isLoading && !runsQuery.error && runs.length === 0 ? (
           <Text style={textStyle(theme, 11, true)}>{t("暂无运行记录")}</Text>
         ) : (
           runs.map((item) => {
@@ -274,7 +301,15 @@ export function ScheduledTaskDetailExtra({
               theme={theme}
               compact
               icon="Pause"
-              disabled={busy !== null || runStatus !== "RUNNING"}
+              disabled={
+                !runTransitionAvailable({
+                  status: runStatus,
+                  action: "pause-run",
+                  version: runVersion,
+                  loading: runQuery.isLoading,
+                  busy: busy !== null,
+                })
+              }
               onPress={() => void transition("pause-run")}
             />
             <Button
@@ -282,24 +317,67 @@ export function ScheduledTaskDetailExtra({
               theme={theme}
               compact
               icon="Play"
-              disabled={busy !== null || runStatus !== "PAUSED"}
+              disabled={
+                !runTransitionAvailable({
+                  status: runStatus,
+                  action: "resume-run",
+                  version: runVersion,
+                  loading: runQuery.isLoading,
+                  busy: busy !== null,
+                })
+              }
               onPress={() => void transition("resume-run")}
             />
             <Button
-              label={busy === "cancel-run" ? "取消中…" : "取消运行"}
+              label={
+                busy === "cancel-run"
+                  ? "取消中…"
+                  : confirmCancelRun
+                    ? "再点确认"
+                    : "取消运行"
+              }
               theme={theme}
               compact
               tone="danger"
               icon="X"
-              disabled={busy !== null || !["RUNNING", "PAUSED"].includes(runStatus)}
+              disabled={
+                !runTransitionAvailable({
+                  status: runStatus,
+                  action: "cancel-run",
+                  version: runVersion,
+                  loading: runQuery.isLoading,
+                  busy: busy !== null,
+                })
+              }
               onPress={() => void transition("cancel-run")}
             />
+            <Button
+              label={runQuery.isFetching ? "刷新中…" : "刷新运行"}
+              theme={theme}
+              compact
+              icon="RefreshCw"
+              disabled={runQuery.isFetching}
+              onPress={() => void runQuery.refetch()}
+            />
           </Row>
+          {runVersion === undefined && !runQuery.isLoading && !runQuery.error ? (
+            <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
+              {t("缺少运行版本，无法执行运行级操作；请刷新运行详情。")}
+            </Text>
+          ) : null}
           {runQuery.isLoading ? <Loading theme={theme} label="读取运行详情…" /> : null}
           {runQuery.error ? (
-            <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
-              {errorMessage(runQuery.error)}
-            </Text>
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
+                {errorMessage(runQuery.error)}
+              </Text>
+              <Button
+                label="重试"
+                theme={theme}
+                compact
+                onPress={() => void runQuery.refetch()}
+              />
+            </View>
           ) : null}
           {!runQuery.isLoading && !runQuery.error ? (
             <>
@@ -308,6 +386,7 @@ export function ScheduledTaskDetailExtra({
                 theme={theme}
                 entries={[
                   { label: "触发方式", value: displayStatus(asString(run.triggerType)) },
+                  { label: "运行版本", value: runVersion },
                   { label: "当前数字员工", value: run.currentAgentId },
                   { label: "SDLC", value: run.sdlcId },
                   { label: "当前步骤", value: run.currentStepId },

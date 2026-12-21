@@ -7,16 +7,20 @@ import { Text } from "./Text";
 import { useI18n } from "./i18n";
 import { WideModal } from "./WideModal";
 import { callToolRpc } from "../shared/contracts";
+import { awKey, useDebouncedValue } from "./query";
+import { useAwScope } from "./scope";
 import {
   Badge,
   Button,
   Card,
   Chip,
   Divider,
+  Empty,
   ErrorBox,
   JsonBlock,
   Loading,
   Row,
+  SearchInput,
   monoFont,
   textStyle,
 } from "./components";
@@ -132,8 +136,12 @@ export function DispatchInspectorModal({
 }) {
   const { t } = useI18n();
   const call = useRpc(callToolRpc);
+  const { scope } = useAwScope();
   const [tab, setTab] = useState<DispatchInspectorTab>(initialTab);
   const [showRaw, setShowRaw] = useState(false);
+  const [search, setSearch] = useState("");
+  const [levelFilter, setLevelFilter] = useState("all");
+  const debouncedSearch = useDebouncedValue(search, 200);
   const [selectedDiagnostic, setSelectedDiagnostic] = useState<
     Record<string, unknown> | null
   >(null);
@@ -146,7 +154,7 @@ export function DispatchInspectorModal({
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
 
   const activitiesQuery = useQuery({
-    queryKey: ["aw", workspaceId, "dispatch-activities", dispatchId],
+    queryKey: awKey(scope, workspaceId, "dispatch-activities", dispatchId),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.get_dispatch_activities",
@@ -160,7 +168,7 @@ export function DispatchInspectorModal({
   });
 
   const traceQuery = useQuery({
-    queryKey: ["aw", workspaceId, "dispatch-trace", dispatchId],
+    queryKey: awKey(scope, workspaceId, "dispatch-trace", dispatchId),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.get_dispatch_runtime_trace",
@@ -174,7 +182,7 @@ export function DispatchInspectorModal({
   });
 
   const diagnosticsQuery = useQuery({
-    queryKey: ["aw", workspaceId, "dispatch-diagnostics", dispatchId],
+    queryKey: awKey(scope, workspaceId, "dispatch-diagnostics", dispatchId),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.get_dispatch_diagnostics",
@@ -204,6 +212,54 @@ export function DispatchInspectorModal({
     () => asArray(asRecord(diagnosticsQuery.data).items).map(asRecord),
     [diagnosticsQuery.data],
   );
+  const activityLevels = useMemo(
+    () =>
+      [...new Set(activities.map((activity) => asString(activity.level).toUpperCase()).filter(Boolean))],
+    [activities],
+  );
+  const needle = debouncedSearch.trim().toLowerCase();
+  const filteredActivities = useMemo(() => {
+    return activities.filter((activity) => {
+      const level = asString(activity.level).toUpperCase();
+      if (levelFilter !== "all" && level !== levelFilter) return false;
+      if (!needle) return true;
+      return [
+        asString(activity.eventType),
+        asString(activity.content),
+        level,
+        asString(activity.eventId),
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle);
+    });
+  }, [activities, levelFilter, needle]);
+  const filteredTraceEvents = useMemo(() => {
+    if (!needle) return traceEvents;
+    return traceEvents.filter((event) => {
+      let detailText = "";
+      try {
+        detailText = JSON.stringify(event.detail ?? {}) ?? "";
+      } catch {
+        detailText = "";
+      }
+      return [asString(event.eventType), asString(event.eventId), detailText]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle);
+    });
+  }, [traceEvents, needle]);
+  const filteredDiagnostics = useMemo(() => {
+    if (!needle) return diagnostics;
+    return diagnostics.filter((item) =>
+      [asString(item.name), asString(item.id)].join(" ").toLowerCase().includes(needle),
+    );
+  }, [diagnostics, needle]);
+  const hasEventFilter = search.trim() !== "" || levelFilter !== "all";
+  function clearEventFilters() {
+    setSearch("");
+    setLevelFilter("all");
+  }
 
   async function loadDiagnostic(
     item: Record<string, unknown>,
@@ -314,6 +370,7 @@ export function DispatchInspectorModal({
               onPress={() => {
                 setTab("activities");
                 setShowRaw(false);
+                clearEventFilters();
               }}
             />
             <Chip
@@ -323,6 +380,7 @@ export function DispatchInspectorModal({
               onPress={() => {
                 setTab("trace");
                 setShowRaw(false);
+                clearEventFilters();
               }}
             />
             <Chip
@@ -333,12 +391,55 @@ export function DispatchInspectorModal({
                 setTab("diagnostics");
                 setShowRaw(false);
                 backToDiagnostics();
+                clearEventFilters();
               }}
             />
           </Row>
 
           {tab === "activities" ? (
             <View style={{ gap: 10 }}>
+              {activities.length > 0 ? (
+                <View style={{ gap: 7 }}>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                    <View style={{ flexGrow: 1, minWidth: 170, maxWidth: 340 }}>
+                      <SearchInput
+                        value={search}
+                        onChangeText={setSearch}
+                        placeholder="搜索活动类型或内容…"
+                        theme={theme}
+                      />
+                    </View>
+                    {hasEventFilter ? (
+                      <Button
+                        label="清空筛选"
+                        theme={theme}
+                        compact
+                        icon="X"
+                        onPress={clearEventFilters}
+                      />
+                    ) : null}
+                  </View>
+                  {activityLevels.length > 1 ? (
+                    <Row gap={6}>
+                      <Chip
+                        label="全部级别"
+                        active={levelFilter === "all"}
+                        theme={theme}
+                        onPress={() => setLevelFilter("all")}
+                      />
+                      {activityLevels.map((level) => (
+                        <Chip
+                          key={level}
+                          label={level}
+                          active={levelFilter === level}
+                          theme={theme}
+                          onPress={() => setLevelFilter(level)}
+                        />
+                      ))}
+                    </Row>
+                  ) : null}
+                </View>
+              ) : null}
               {activitiesQuery.isLoading ? (
                 <Loading theme={theme} label="读取活动记录…" />
               ) : null}
@@ -352,9 +453,23 @@ export function DispatchInspectorModal({
               {!activitiesQuery.isLoading && !activitiesQuery.error ? (
                 activities.length === 0 ? (
                   <Text style={textStyle(theme, 12, true)}>暂无活动记录。</Text>
+                ) : filteredActivities.length === 0 ? (
+                  <Empty
+                    title="没有匹配的活动"
+                    hint="换个关键词或级别筛选试试。"
+                    theme={theme}
+                    action={
+                      <Button
+                        label="清空筛选"
+                        theme={theme}
+                        compact
+                        onPress={clearEventFilters}
+                      />
+                    }
+                  />
                 ) : (
                   <Card theme={theme}>
-                    {activities.map((activity, index) => {
+                    {filteredActivities.map((activity, index) => {
                       const level = asString(activity.level);
                       return (
                         <View
@@ -364,7 +479,7 @@ export function DispatchInspectorModal({
                           <TimelineDot
                             theme={theme}
                             color={levelColor(theme, level)}
-                            last={index === activities.length - 1}
+                            last={index === filteredActivities.length - 1}
                           />
                           <View style={{ flex: 1, gap: 4, paddingBottom: 12 }}>
                             <Row gap={6} wrap>
@@ -458,11 +573,52 @@ export function DispatchInspectorModal({
                   </Card>
 
                   <Text style={textStyle(theme, 12, true)}>运行事件</Text>
+                  {traceEvents.length > 0 ? (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                      <View style={{ flexGrow: 1, minWidth: 170, maxWidth: 340 }}>
+                        <SearchInput
+                          value={search}
+                          onChangeText={setSearch}
+                          placeholder="搜索运行事件或字段…"
+                          theme={theme}
+                        />
+                      </View>
+                      <Text style={textStyle(theme, 10, true)}>
+                        {t("{{shown}} / {{total}} 条事件", {
+                          shown: filteredTraceEvents.length,
+                          total: traceEvents.length,
+                        })}
+                      </Text>
+                      {search.trim() !== "" ? (
+                        <Button
+                          label="清空筛选"
+                          theme={theme}
+                          compact
+                          icon="X"
+                          onPress={() => setSearch("")}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
                   {traceEvents.length === 0 ? (
                     <Text style={textStyle(theme, 11, true)}>暂无运行事件。</Text>
+                  ) : filteredTraceEvents.length === 0 ? (
+                    <Empty
+                      title="没有匹配的运行事件"
+                      hint="换个关键词试试。"
+                      theme={theme}
+                      action={
+                        <Button
+                          label="清空筛选"
+                          theme={theme}
+                          compact
+                          onPress={() => setSearch("")}
+                        />
+                      }
+                    />
                   ) : (
                     <Card theme={theme}>
-                      {traceEvents.map((event, index) => {
+                      {filteredTraceEvents.map((event, index) => {
                         const detail = asRecord(event.detail);
                         const entries = Object.entries(detail).filter(
                           ([, value]) =>
@@ -476,7 +632,7 @@ export function DispatchInspectorModal({
                             <TimelineDot
                               theme={theme}
                               color={theme.colors.accent}
-                              last={index === traceEvents.length - 1}
+                              last={index === filteredTraceEvents.length - 1}
                             />
                             <View style={{ flex: 1, gap: 5, paddingBottom: 12 }}>
                               <Row gap={6} wrap>
@@ -794,8 +950,50 @@ export function DispatchInspectorModal({
                     暂无诊断快照。旧版本运行时可能不支持诊断采集。
                   </Text>
                 ) : (
-                  <View style={{ gap: 7 }}>
-                    {diagnostics.map((item, index) => (
+                  <View style={{ gap: 8 }}>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        alignItems: "center",
+                      }}
+                    >
+                      <View style={{ flexGrow: 1, minWidth: 170, maxWidth: 340 }}>
+                        <SearchInput
+                          value={search}
+                          onChangeText={setSearch}
+                          placeholder="搜索诊断名称…"
+                          theme={theme}
+                        />
+                      </View>
+                      {search.trim() !== "" ? (
+                        <Button
+                          label="清空筛选"
+                          theme={theme}
+                          compact
+                          icon="X"
+                          onPress={() => setSearch("")}
+                        />
+                      ) : null}
+                    </View>
+                    {filteredDiagnostics.length === 0 ? (
+                      <Empty
+                        title="没有匹配的诊断"
+                        hint="换个关键词试试。"
+                        theme={theme}
+                        action={
+                          <Button
+                            label="清空筛选"
+                            theme={theme}
+                            compact
+                            onPress={() => setSearch("")}
+                          />
+                        }
+                      />
+                    ) : (
+                      <View style={{ gap: 7 }}>
+                        {filteredDiagnostics.map((item, index) => (
                       <Card
                         key={asNumber(item.id) ?? index}
                         theme={theme}
@@ -823,7 +1021,9 @@ export function DispatchInspectorModal({
                           />
                         </Row>
                       </Card>
-                    ))}
+                        ))}
+                      </View>
+                    )}
                   </View>
                 )
               ) : null}

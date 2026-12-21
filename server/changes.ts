@@ -114,6 +114,7 @@ export class ChangeTracker {
   private intervalSeconds = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private polling: Promise<void> | null = null;
+  private pollingGeneration = -1;
   private snapshots = new Map<number, Map<number, WorkitemSnapshot>>();
   private changes = new Map<string, WorkitemChange>();
   private revision = 0;
@@ -155,11 +156,19 @@ export class ChangeTracker {
   }
 
   async pollNow(): Promise<void> {
-    if (this.polling) return this.polling;
-    this.polling = this.runPoll().finally(() => {
-      this.polling = null;
+    if (this.polling && this.pollingGeneration === this.generation) {
+      return this.polling;
+    }
+    const generation = this.generation;
+    const run = this.runPoll(generation).finally(() => {
+      if (this.polling === run) {
+        this.polling = null;
+        this.pollingGeneration = -1;
+      }
     });
-    return this.polling;
+    this.polling = run;
+    this.pollingGeneration = generation;
+    return run;
   }
 
   getState(): ChangeState {
@@ -223,6 +232,7 @@ export class ChangeTracker {
   }
 
   stop(): void {
+    this.generation += 1;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -273,14 +283,18 @@ export class ChangeTracker {
     }
   }
 
-  private async runPoll(): Promise<void> {
-    const generation = this.generation;
-    if (!this.url) {
+  private async runPoll(generation: number): Promise<void> {
+    // Capture the connection for this whole poll. Settings can change while a
+    // request is in flight; the old poll must never reuse the new connection's
+    // endpoint with project ids fetched from the previous one.
+    const url = this.url;
+    if (!url) {
       if (generation === this.generation) this.error = "尚未配置 MCP URL";
       return;
     }
     try {
-      const projectsData = await this.fetchTool(this.url, "autowonder.list_projects", {});
+      const projectsData = await this.fetchTool(url, "autowonder.list_projects", {});
+      if (generation !== this.generation) return;
       const projects: ProjectSnapshot[] = asArray(projectsData.items)
         .map((item) => {
           const record = isRecord(item) ? item : {};
@@ -292,9 +306,10 @@ export class ChangeTracker {
 
       const nextSnapshots = new Map<number, Map<number, WorkitemSnapshot>>();
       for (const project of projects) {
+        if (generation !== this.generation) return;
         const responses = await Promise.all(
           WORKITEM_STATUS_CATEGORIES.map((statusCategory) =>
-            this.fetchTool(this.url, "autowonder.list_workitems", {
+            this.fetchTool(url, "autowonder.list_workitems", {
               workspaceId: project.id,
               statusCategory,
               mineScope: "COMMENTED",
@@ -302,6 +317,7 @@ export class ChangeTracker {
             }),
           ),
         );
+        if (generation !== this.generation) return;
         const items = new Map<number, WorkitemSnapshot>();
         for (const data of responses) {
           for (const raw of asArray(data.items)) {

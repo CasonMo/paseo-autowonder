@@ -12,11 +12,14 @@ import {
   KeyValueRows,
   Loading,
   Row,
+  SearchInput,
   textStyle,
 } from "./components";
 import { Text } from "./Text";
 import { useI18n } from "./i18n";
 import { callToolRpc } from "../shared/contracts";
+import { awKey, useDebouncedValue } from "./query";
+import { useAwScope } from "./scope";
 import {
   asArray,
   asNumber,
@@ -56,13 +59,17 @@ export function SkillDetailExtra({
   const { t } = useI18n();
   const call = useRpc(callToolRpc);
   const toast = useToast();
+  const { scope } = useAwScope();
   const [showInstallSpec, setShowInstallSpec] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [skillKeyword, setSkillKeyword] = useState("");
+  const debouncedSkillKeyword = useDebouncedValue(skillKeyword, 200);
   useEffect(() => {
     setShowInstallSpec(false);
+    setSkillKeyword("");
   }, [data.id]);
   const platformQuery = useQuery({
-    queryKey: ["aw", "platform-skills"],
+    queryKey: awKey(scope, "platform-skills"),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_platform_skills",
@@ -75,6 +82,19 @@ export function SkillDetailExtra({
     retry: 1,
   });
   const platformSkills = listItems(platformQuery.data);
+  const filteredPlatformSkills = platformSkills.filter((skill) => {
+    const needle = debouncedSkillKeyword.trim().toLowerCase();
+    if (!needle) return true;
+    return [
+      asString(skill.id),
+      asString(skill.name),
+      asString(skill.description),
+      asString(skill.type),
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(needle);
+  });
   const installSpec = parsedJson(data.installSpec);
 
   async function install(skillId: string) {
@@ -145,16 +165,57 @@ export function SkillDetailExtra({
           <Text style={textStyle(theme, 12, true)}>{t("平台技能")}</Text>
           <Badge label={String(platformSkills.length)} theme={theme} tone="accent" />
         </Row>
+        {platformSkills.length > 0 ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            <View style={{ flexGrow: 1, minWidth: 160, maxWidth: 320 }}>
+              <SearchInput
+                value={skillKeyword}
+                onChangeText={setSkillKeyword}
+                placeholder="搜索平台技能…"
+                theme={theme}
+              />
+            </View>
+            {skillKeyword.trim() !== "" ? (
+              <Button
+                label="清空筛选"
+                theme={theme}
+                compact
+                icon="X"
+                onPress={() => setSkillKeyword("")}
+              />
+            ) : null}
+          </View>
+        ) : null}
         {platformQuery.isLoading ? <Loading theme={theme} /> : null}
         {platformQuery.error ? (
-          <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
-            {errorMessage(platformQuery.error)}
-          </Text>
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
+              {errorMessage(platformQuery.error)}
+            </Text>
+            <Button
+              label="重试"
+              theme={theme}
+              compact
+              onPress={() => void platformQuery.refetch()}
+            />
+          </View>
         ) : null}
-        {platformSkills.length === 0 && !platformQuery.isLoading ? (
+        {platformSkills.length === 0 &&
+        !platformQuery.isLoading &&
+        !platformQuery.error ? (
           <Text style={textStyle(theme, 11, true)}>{t("暂无平台技能")}</Text>
+        ) : platformSkills.length > 0 && filteredPlatformSkills.length === 0 ? (
+          <View style={{ gap: 6 }}>
+            <Text style={textStyle(theme, 11, true)}>{t("没有匹配的平台技能")}</Text>
+            <Button
+              label="清空筛选"
+              theme={theme}
+              compact
+              onPress={() => setSkillKeyword("")}
+            />
+          </View>
         ) : (
-          platformSkills.map((skill) => {
+          filteredPlatformSkills.map((skill) => {
             const skillId = asString(skill.id);
             const description = asString(skill.description);
             return (

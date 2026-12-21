@@ -7,6 +7,8 @@ import { ResourceSection } from "./ResourceSection";
 import { memoryResource } from "./resources";
 import { asNumber, asString, displayStatus, listItems } from "./lib";
 import { useI18n } from "./i18n";
+import { optionsKey } from "./query";
+import { useAwScope } from "./scope";
 
 export function MemorySection({
   workspaceId,
@@ -27,8 +29,9 @@ export function MemorySection({
 }) {
   const { t } = useI18n();
   const call = useRpc(callToolRpc);
+  const { scope } = useAwScope();
   const agentsQuery = useQuery({
-    queryKey: ["aw", workspaceId, "memory-owner-agents"],
+    queryKey: optionsKey(scope, workspaceId, "agents"),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_agents",
@@ -40,7 +43,7 @@ export function MemorySection({
     retry: 1,
   });
   const squadsQuery = useQuery({
-    queryKey: ["aw", workspaceId, "memory-owner-squads"],
+    queryKey: optionsKey(scope, workspaceId, "squads"),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_squads",

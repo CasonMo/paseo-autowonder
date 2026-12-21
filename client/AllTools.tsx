@@ -9,8 +9,8 @@ import {
   Card,
   Chip,
   Empty,
-  Input,
   Row,
+  SearchInput,
   SectionHeader,
   textStyle,
 } from "./components";
@@ -128,15 +128,32 @@ export function AllTools({
           )}
         </Text>
       </Card>
-      <Input
-        value={keyword}
-        onChangeText={(value) => {
-          setKeyword(value);
-          setLimit(40);
-        }}
-        placeholder="搜索工具名或说明…"
-        theme={theme}
-      />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <View style={{ flexGrow: 1, minWidth: compact ? 170 : 220, maxWidth: 380 }}>
+          <SearchInput
+            value={keyword}
+            onChangeText={(value) => {
+              setKeyword(value);
+              setLimit(40);
+            }}
+            placeholder="搜索工具名或说明…"
+            theme={theme}
+          />
+        </View>
+        {keyword.trim() !== "" || group !== "all" ? (
+          <Button
+            label="清空筛选"
+            theme={theme}
+            compact={compact}
+            icon="X"
+            onPress={() => {
+              setKeyword("");
+              setGroup("all");
+              setLimit(40);
+            }}
+          />
+        ) : null}
+      </View>
       <Row gap={6}>
         <Chip
           label={t("全部 {{count}}", { count: tools.length })}
@@ -162,7 +179,25 @@ export function AllTools({
       </Row>
 
       {visible.length === 0 ? (
-        <Empty title="没有匹配的工具" hint="换个关键词试试。" theme={theme} />
+        <Empty
+          title="没有匹配的工具"
+          hint="换个关键词试试。"
+          theme={theme}
+          action={
+            keyword.trim() !== "" || group !== "all" ? (
+              <Button
+                label="清空筛选"
+                theme={theme}
+                compact
+                onPress={() => {
+                  setKeyword("");
+                  setGroup("all");
+                  setLimit(40);
+                }}
+              />
+            ) : undefined
+          }
+        />
       ) : null}
 
       {grouped.map((section) => (

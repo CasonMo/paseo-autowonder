@@ -1,6 +1,7 @@
 import type { PluginPopoverProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { Text } from "./Text";
 import {
@@ -13,9 +14,12 @@ import {
 } from "../shared/contracts";
 import { Button, Divider, Row, textStyle } from "./components";
 import { BOARD_SCREEN } from "./constants";
-import { useChanges, changesQueryKey } from "./changes";
+import { useChanges } from "./changes";
+import { awScopeKey, changesKey, settingsRevisionOf } from "./query";
 import { errorMessage, formatDateTime } from "./lib";
 import { I18nProvider, preferenceFromSettings, useI18n } from "./i18n";
+
+let openNonce = 0;
 
 function ChangePill({
   label,
@@ -94,39 +98,56 @@ export function ChangeIndicator({
 }
 
 function ChangePopoverContent({
+  scope,
   theme,
   layout,
   close,
   openScreen,
-}: PluginPopoverProps) {
+}: PluginPopoverProps & { scope: string }) {
   const { t } = useI18n();
-  const changes = useChanges();
+  const changes = useChanges(scope);
   const ack = useRpc(ackChangesRpc);
   const refresh = useRpc(refreshChangesRpc);
   const queryClient = useQueryClient();
+  const [ackError, setAckError] = useState<string | null>(null);
   const data = changes.data;
 
   async function markRead() {
     try {
       const state = await ack({});
-      queryClient.setQueryData(changesQueryKey, state);
-    } catch {
-      // The next poll keeps the state visible.
+      queryClient.setQueryData(changesKey(scope), state);
+      setAckError(null);
+    } catch (error) {
+      setAckError(errorMessage(error));
     }
   }
 
   async function refreshNow() {
     try {
       const state = await refresh({});
-      queryClient.setQueryData(changesQueryKey, state);
+      queryClient.setQueryData(changesKey(scope), state);
     } catch {
       // The error is rendered from the next query state.
     }
   }
 
   function openBoard() {
-    void markRead();
+    // Never clear unread notifications implicitly when opening the board.
     openScreen({ screenId: BOARD_SCREEN });
+    close();
+  }
+
+  function openWorkitem(workspaceId: number, workitemId: number) {
+    openNonce += 1;
+    openScreen({
+      screenId: BOARD_SCREEN,
+      params: {
+        section: "workitems",
+        workspaceId: String(workspaceId),
+        workitemId: String(workitemId),
+        openAt: `${Date.now()}-${openNonce}`,
+      },
+    });
     close();
   }
 
@@ -219,7 +240,7 @@ function ChangePopoverContent({
                     key={item.key}
                     item={item}
                     theme={theme}
-                    onPress={() => void openBoard()}
+                    onPress={() => openWorkitem(item.workspaceId, item.id)}
                   />
                 ))}
               </View>
@@ -232,6 +253,17 @@ function ChangePopoverContent({
         </>
       ) : null}
 
+      {ackError ? (
+        <View style={{ gap: 5 }}>
+          <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>{ackError}</Text>
+          <Button
+            label="重试标记已读"
+            theme={theme}
+            compact
+            onPress={() => void markRead()}
+          />
+        </View>
+      ) : null}
       <Divider theme={theme} />
       <Row gap={8} wrap>
         <Button
@@ -264,9 +296,10 @@ export function ChangePopover(props: PluginPopoverProps) {
   const settings = useSettings(autowonderSettings);
   const preference =
     settings.status === "ready" ? preferenceFromSettings(settings.values) : "auto";
+  const scope = awScopeKey(props.host.id, settingsRevisionOf(settings));
   return (
     <I18nProvider preference={preference}>
-      <ChangePopoverContent {...props} />
+      <ChangePopoverContent {...props} scope={scope} />
     </I18nProvider>
   );
 }

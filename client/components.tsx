@@ -210,7 +210,7 @@ export function Badge({
 }) {
   const displayLabel = displayStatus(label);
   const resolved = tone ?? statusTone(label);
-  const color =
+  const dotColor =
     resolved === "success"
       ? theme.colors.statusSuccess
       : resolved === "warning"
@@ -227,7 +227,7 @@ export function Badge({
         paddingVertical: 4,
         borderRadius: 6,
         borderWidth: 1,
-        borderColor: color,
+        borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface2,
         alignSelf: "flex-start",
         flexDirection: "row",
@@ -235,8 +235,8 @@ export function Badge({
         gap: 4,
       }}
     >
-      <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: color }} />
-      <Text style={{ color, fontSize: 11 }}>{displayLabel}</Text>
+      <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: dotColor }} />
+      <Text style={{ color: theme.colors.foreground, fontSize: 11 }}>{displayLabel}</Text>
     </View>
   );
 }
@@ -279,12 +279,12 @@ export function Button({
       accessibilityRole="button"
       accessibilityLabel={t(label)}
       disabled={disabled}
-      hitSlop={6}
+      hitSlop={8}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       onPress={onPress}
       style={({ pressed }) => ({
-        paddingHorizontal: compact ? (iconOnly ? 9 : 10) : 14,
+        paddingHorizontal: compact ? (iconOnly ? 10 : 10) : iconOnly ? 10 : 14,
         paddingVertical: compact ? 8 : 9,
         borderRadius: 8,
         backgroundColor: background,
@@ -296,7 +296,8 @@ export function Button({
             : "transparent",
         opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
         alignSelf: "flex-start",
-        minHeight: compact ? 32 : 36,
+        minHeight: compact ? (iconOnly ? 36 : 34) : 36,
+        minWidth: iconOnly ? (compact ? 40 : 36) : undefined,
         flexDirection: "row",
         alignItems: "center",
         gap: iconOnly ? 0 : 6,
@@ -307,6 +308,71 @@ export function Button({
       {iconOnly ? null : (
         <Text style={{ color, fontSize: compact ? 12 : 13, fontWeight: "500" }}>{label}</Text>
       )}
+    </Pressable>
+  );
+}
+
+export function IconButton({
+  label,
+  icon,
+  onPress,
+  theme,
+  disabled = false,
+  tone = "default",
+  size = 40,
+}: {
+  label: string;
+  icon: string;
+  onPress: () => void;
+  theme: PluginTheme;
+  disabled?: boolean;
+  tone?: "default" | "primary" | "danger";
+  size?: number;
+}) {
+  const [focused, setFocused] = useState(false);
+  const { t } = useI18n();
+  const background =
+    tone === "primary"
+      ? theme.colors.accent
+      : tone === "danger"
+        ? theme.colors.statusDanger
+        : theme.colors.surface1;
+  const color =
+    tone === "primary"
+      ? theme.colors.accentForeground
+      : tone === "danger"
+        ? "#ffffff"
+        : theme.colors.foreground;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t(label)}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      hitSlop={8}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        width: size,
+        height: size,
+        minWidth: size,
+        minHeight: size,
+        borderRadius: 9,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: background,
+        borderWidth: 1,
+        borderColor:
+          focused
+            ? theme.colors.accent
+            : tone === "default"
+              ? theme.colors.border
+              : "transparent",
+        opacity: disabled ? 0.45 : pressed ? 0.7 : 1,
+      })}
+    >
+      <Icon name={icon} size={17} color={color} />
     </Pressable>
   );
 }
@@ -481,13 +547,66 @@ export function SearchInput({
   onChangeText,
   placeholder,
   theme,
+  onSubmit,
 }: {
   value: string;
   onChangeText: (value: string) => void;
   placeholder: string;
   theme: PluginTheme;
+  onSubmit?: () => void;
 }) {
-  return <Input value={value} onChangeText={onChangeText} placeholder={placeholder} theme={theme} />;
+  const { t } = useI18n();
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        backgroundColor: theme.colors.surface0,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        borderRadius: 8,
+        paddingHorizontal: 9,
+        minHeight: 36,
+      }}
+    >
+      <Icon name="Search" size={14} color={theme.colors.foregroundMuted} />
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        onSubmitEditing={onSubmit}
+        placeholder={placeholder ? t(placeholder) : undefined}
+        placeholderTextColor={theme.colors.foregroundMuted}
+        autoCapitalize="none"
+        autoCorrect={false}
+        returnKeyType="search"
+        style={{
+          flex: 1,
+          color: theme.colors.foreground,
+          paddingVertical: 8,
+          fontSize: 13,
+          minWidth: 0,
+        }}
+      />
+      {value ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("清空")}
+          hitSlop={10}
+          onPress={() => onChangeText("")}
+          style={({ pressed }) => ({
+            width: 32,
+            height: 32,
+            alignItems: "center",
+            justifyContent: "center",
+            opacity: pressed ? 0.6 : 1,
+          })}
+        >
+          <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
 }
 
 export function Loading({ theme, label = "加载中…" }: { theme: PluginTheme; label?: string }) {
@@ -550,6 +669,7 @@ export function KeyValueRows({
   columns?: number;
 }) {
   const { t } = useI18n();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const visible = entries.filter((entry) => {
     const value = entry.value;
     return value !== null && value !== undefined && value !== "";
@@ -557,36 +677,66 @@ export function KeyValueRows({
   if (visible.length === 0) return null;
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-      {visible.map((entry) => (
-        <View
-          key={entry.label}
-          style={{
-            width: columns > 1 ? `${100 / columns - 2}%` : "100%",
-            minWidth: columns > 1 ? 150 : undefined,
-            gap: 2,
-          }}
-        >
-          <Text
-            translate={false}
-            style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}
+      {visible.map((entry) => {
+        const rawText =
+          entry.label === "优先级"
+            ? t(priorityLabel(entry.value))
+            : typeof entry.value === "string"
+              ? t(displayStatus(entry.value))
+              : t(formatValue(entry.value));
+        const long = rawText.length > 180 || rawText.includes("\n");
+        const isOpen = expanded[entry.label] === true;
+        const shown = long && !isOpen ? truncateMiddle(rawText, 180) : rawText;
+        return (
+          <View
+            key={entry.label}
+            style={{
+              width: columns > 1 ? `${100 / columns - 2}%` : "100%",
+              minWidth: columns > 1 ? 150 : undefined,
+              gap: 2,
+            }}
           >
-            {t(entry.label)}
-          </Text>
-          <Text
-            selectable
-            translate={false}
-            style={{ color: theme.colors.foreground, fontSize: 13 }}
-          >
-            {entry.label === "优先级"
-              ? t(priorityLabel(entry.value))
-              : typeof entry.value === "string"
-                ? t(displayStatus(entry.value))
-                : t(formatValue(entry.value))}
-          </Text>
-        </View>
-      ))}
+            <Text
+              translate={false}
+              style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}
+            >
+              {t(entry.label)}
+            </Text>
+            <Text
+              selectable
+              translate={false}
+              style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 19 }}
+            >
+              {shown}
+            </Text>
+            {long ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={isOpen ? t("收起") : t("展开")}
+                hitSlop={4}
+                onPress={() =>
+                  setExpanded((current) => ({
+                    ...current,
+                    [entry.label]: !isOpen,
+                  }))
+                }
+              >
+                <Text style={{ color: theme.colors.accent, fontSize: 11 }}>
+                  {isOpen ? t("收起") : t("展开")}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        );
+      })}
     </View>
   );
+}
+
+function truncateMiddle(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const head = value.slice(0, Math.max(20, Math.floor(max * 0.7)));
+  return `${head}…`;
 }
 
 export function MarkdownBlock({

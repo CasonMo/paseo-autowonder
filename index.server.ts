@@ -107,11 +107,15 @@ export default function contribute(server: PluginServerContext) {
     },
   );
 
+  let syncSequence = 0;
   const syncChanges = async () => {
+    const sequence = ++syncSequence;
     try {
       const values = await readSettings();
+      if (sequence !== syncSequence) return;
       changes.configure(values.mcpUrl.trim(), values.pollIntervalSeconds);
     } catch {
+      if (sequence !== syncSequence) return;
       changes.configure("", 0);
     }
   };
@@ -139,6 +143,7 @@ export default function contribute(server: PluginServerContext) {
   })();
 
   return () => {
+    syncSequence += 1;
     unsubscribeChanges();
     changes.stop();
   };

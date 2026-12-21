@@ -1,12 +1,14 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 import { Text } from "./Text";
 import { useI18n } from "./i18n";
 import { WideModal } from "./WideModal";
 import { callToolRpc } from "../shared/contracts";
+import { awKey } from "./query";
+import { useAwScope } from "./scope";
 import {
   Badge,
   Button,
@@ -17,6 +19,7 @@ import {
   JsonBlock,
   Loading,
   Row,
+  SearchInput,
   SectionHeader,
   textStyle,
 } from "./components";
@@ -54,11 +57,13 @@ export function StatusTemplatesSection({
 }) {
   const { t } = useI18n();
   const call = useRpc(callToolRpc);
+  const { scope } = useAwScope();
   const [workType, setWorkType] = useState<(typeof WORK_TYPES)[number]["value"]>("REQ");
   const [selected, setSelected] = useState<Record<string, unknown> | null>(null);
+  const [keyword, setKeyword] = useState("");
 
   const query = useQuery({
-    queryKey: ["aw", workspaceId, "status-templates", workType],
+    queryKey: awKey(scope, workspaceId, "status-templates", workType),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_status_templates",
@@ -70,6 +75,21 @@ export function StatusTemplatesSection({
     retry: 1,
   });
   const items = listItems(query.data);
+  const filteredItems = useMemo(() => {
+    const needle = keyword.trim().toLowerCase();
+    if (!needle) return items;
+    return items.filter((item) =>
+      [
+        asString(item.id),
+        asString(item.name),
+        asString(item.workType),
+        workTypeLabel(asString(item.workType)),
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle),
+    );
+  }, [items, keyword]);
 
   return (
     <View style={{ gap: 14 }}>
@@ -77,9 +97,6 @@ export function StatusTemplatesSection({
         title="状态模版"
         subtitle="查看工单状态节点与推荐流转。当前 MCP 只提供只读查询，编辑请到 AutoWonder 页面。"
         theme={theme}
-        trailing={
-          <Button label="刷新" theme={theme} compact onPress={() => void query.refetch()} />
-        }
       />
       <Row gap={6}>
         {WORK_TYPES.map((type) => (
@@ -93,6 +110,26 @@ export function StatusTemplatesSection({
         ))}
       </Row>
 
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <View style={{ flexGrow: 1, minWidth: compact ? 170 : 220, maxWidth: 360 }}>
+          <SearchInput
+            value={keyword}
+            onChangeText={setKeyword}
+            placeholder="搜索状态模版名称或 ID…"
+            theme={theme}
+          />
+        </View>
+        {keyword.trim() !== "" ? (
+          <Button
+            label="清空筛选"
+            theme={theme}
+            compact={compact}
+            icon="X"
+            onPress={() => setKeyword("")}
+          />
+        ) : null}
+      </View>
+
       {query.isLoading ? <Loading theme={theme} /> : null}
       {query.error ? (
         <ErrorBox error={query.error} theme={theme} onRetry={() => void query.refetch()} />
@@ -100,12 +137,23 @@ export function StatusTemplatesSection({
       {!query.isLoading && !query.error && items.length === 0 ? (
         <Empty title="暂无状态模版" theme={theme} />
       ) : null}
+      {!query.isLoading && !query.error && items.length > 0 && filteredItems.length === 0 ? (
+        <Empty
+          title="没有匹配的状态模版"
+          hint="换个关键词试试。"
+          theme={theme}
+          action={
+            <Button label="清空筛选" theme={theme} compact onPress={() => setKeyword("")} />
+          }
+        />
+      ) : null}
 
       <View style={{ gap: 8 }}>
-        {items.map((item) => (
+        {filteredItems.map((item) => (
           <Pressable
             key={String(item.id)}
             accessibilityRole="button"
+            accessibilityLabel={asString(item.name)}
             onPress={() => setSelected(item)}
             style={({ pressed }) => ({
               backgroundColor: theme.colors.surface1,
@@ -166,8 +214,9 @@ function StatusTemplateDetail({
 }) {
   const { t } = useI18n();
   const call = useRpc(callToolRpc);
+  const { scope } = useAwScope();
   const query = useQuery({
-    queryKey: ["aw", workspaceId, "status-template-detail", item?.id],
+    queryKey: awKey(scope, workspaceId, "status-template-detail", item?.id),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.get_status_template",
@@ -197,59 +246,77 @@ function StatusTemplateDetail({
     >
       <View style={{ gap: 14 }}>
           {query.isLoading ? <Loading theme={theme} /> : null}
-          {query.error ? <ErrorBox error={query.error} theme={theme} /> : null}
+          {query.error ? (
+            <ErrorBox error={query.error} theme={theme} onRetry={() => void query.refetch()} />
+          ) : null}
           <Row gap={7}>
             <Badge label={asString(data.workType) || "—"} theme={theme} />
             {data.isDefault === true ? <Badge label="默认模版" theme={theme} tone="accent" /> : null}
           </Row>
 
-          <View style={{ gap: 7 }}>
-            <Text style={textStyle(theme, 12, true)}>
-              {t("状态节点（{{count}}）", { count: nodes.length })}
-            </Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 7 }}>
-              {nodes.map((node) => (
-                <Card key={String(node.id)} theme={theme} style={{ width: compact ? "100%" : "48%" }}>
-                  <Row gap={7}>
-                    <Text
-                      translate={false}
-                      style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "500", flex: 1 }}
-                    >
-                      {asString(node.name)}
-                    </Text>
-                    <Badge
-                      label={asString(node.category)}
-                      theme={theme}
-                      tone={nodeCategoryTone(asString(node.category))}
-                    />
-                  </Row>
-                  <Text translate={false} style={textStyle(theme, 11, true)}>
-                    {asString(node.code)} · #{String(node.id ?? "")}
-                  </Text>
-                </Card>
-              ))}
-            </View>
-          </View>
-
-          <View style={{ gap: 7 }}>
-            <Text style={textStyle(theme, 12, true)}>
-              {t("推荐流转（{{count}}）", { count: transitions.length })}
-            </Text>
-            {transitions.length === 0 ? (
-              <Text style={textStyle(theme, 11, true)}>暂无推荐流转。</Text>
-            ) : (
-              transitions.map((transition) => (
-                <Text
-                  key={String(transition.id)}
-                  translate={false}
-                  style={textStyle(theme, 12)}
-                >
-                  {nodeName(transition.fromNodeId)} → {nodeName(transition.toNodeId)} ·{" "}
-                  {asString(transition.name)}
+          {!query.isLoading && !query.error ? (
+            <>
+              <View style={{ gap: 7 }}>
+                <Text style={textStyle(theme, 12, true)}>
+                  {t("状态节点（{{count}}）", { count: nodes.length })}
                 </Text>
-              ))
-            )}
-          </View>
+                {nodes.length === 0 ? (
+                  <Text style={textStyle(theme, 11, true)}>{t("暂无状态节点")}</Text>
+                ) : null}
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 7 }}>
+                  {nodes.map((node) => (
+                    <Card
+                      key={String(node.id)}
+                      theme={theme}
+                      style={{ width: compact ? "100%" : "48%" }}
+                    >
+                      <Row gap={7}>
+                        <Text
+                          translate={false}
+                          style={{
+                            color: theme.colors.foreground,
+                            fontSize: 13,
+                            fontWeight: "500",
+                            flex: 1,
+                          }}
+                        >
+                          {asString(node.name)}
+                        </Text>
+                        <Badge
+                          label={asString(node.category)}
+                          theme={theme}
+                          tone={nodeCategoryTone(asString(node.category))}
+                        />
+                      </Row>
+                      <Text translate={false} style={textStyle(theme, 11, true)}>
+                        {asString(node.code)} · #{String(node.id ?? "")}
+                      </Text>
+                    </Card>
+                  ))}
+                </View>
+              </View>
+
+              <View style={{ gap: 7 }}>
+                <Text style={textStyle(theme, 12, true)}>
+                  {t("推荐流转（{{count}}）", { count: transitions.length })}
+                </Text>
+                {transitions.length === 0 ? (
+                  <Text style={textStyle(theme, 11, true)}>暂无推荐流转。</Text>
+                ) : (
+                  transitions.map((transition) => (
+                    <Text
+                      key={String(transition.id)}
+                      translate={false}
+                      style={textStyle(theme, 12)}
+                    >
+                      {nodeName(transition.fromNodeId)} → {nodeName(transition.toNodeId)} ·{" "}
+                      {asString(transition.name)}
+                    </Text>
+                  ))
+                )}
+              </View>
+            </>
+          ) : null}
 
           <JsonBlock value={data} theme={theme} maxHeight={320} title="原始 JSON" />
           <Button label="关闭" theme={theme} onPress={onClose} />

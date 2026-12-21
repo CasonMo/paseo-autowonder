@@ -138,3 +138,78 @@ test("a different MCP URL does not inherit notifications", async () => {
   assert.equal(tracker.getState().history.length, 0);
   assert.equal(tracker.getState().totalCount, 0);
 });
+
+test("switching MCP config mid-poll never sends old project ids to the new connection", async () => {
+  const gate = { release: () => {} };
+  const oldGate = new Promise<void>((resolve) => {
+    gate.release = resolve;
+  });
+  const calls: { url: string; name: string; args: Record<string, unknown> }[] = [];
+  const customFetcher: ToolFetcher = async (url, name, args) => {
+    calls.push({ url, name, args });
+    if (name === "autowonder.list_projects") {
+      if (url.includes("/old")) {
+        await oldGate;
+        return { items: [{ id: 1, name: "Old workspace" }] };
+      }
+      return { items: [{ id: 2, name: "New workspace" }] };
+    }
+    return { items: [] };
+  };
+  const tracker = new ChangeTracker(customFetcher, new MemoryNotificationStore());
+  tracker.configure("https://example.test/old", 0);
+  const oldPoll = tracker.pollNow();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tracker.configure("https://example.test/new", 0);
+  const newPoll = tracker.pollNow();
+  await newPoll;
+  gate.release();
+  await oldPoll;
+
+  const misrouted = calls.find(
+    (call) =>
+      call.url.includes("/new") &&
+      call.name === "autowonder.list_workitems" &&
+      call.args.workspaceId === 1,
+  );
+  assert.equal(misrouted, undefined);
+  const routed = calls.find(
+    (call) =>
+      call.url.includes("/new") &&
+      call.name === "autowonder.list_workitems" &&
+      call.args.workspaceId === 2,
+  );
+  assert.ok(routed);
+});
+
+test("stop discards an in-flight poll result", async () => {
+  let current = [item()];
+  const gate = { release: () => {} };
+  let gatePromise: Promise<void> | null = null;
+  const customFetcher: ToolFetcher = async (_url, name, args) => {
+    if (name === "autowonder.list_projects") {
+      return { items: [{ id: 1, name: "示例工作区" }] };
+    }
+    if (name === "autowonder.list_workitems") {
+      if (gatePromise) await gatePromise;
+      return {
+        items: current.filter((entry) => entry.statusCategory === args.statusCategory),
+      };
+    }
+    return { items: [] };
+  };
+  const tracker = new ChangeTracker(customFetcher, new MemoryNotificationStore());
+  tracker.configure("https://example.test/mcp", 0);
+  await tracker.pollNow();
+  current = [item({ version: 2, gmtModified: "2026-11-03T11:00:00.000Z" })];
+  gatePromise = new Promise<void>((resolve) => {
+    gate.release = resolve;
+  });
+  const poll = tracker.pollNow();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tracker.stop();
+  gate.release();
+  await poll;
+  assert.equal(tracker.getState().totalCount, 0);
+  assert.equal(tracker.getState().history.length, 0);
+});

@@ -2,7 +2,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 import { Text } from "./Text";
 import { callToolRpc, type ToolDescriptor } from "../shared/contracts";
 import {
@@ -12,60 +12,38 @@ import {
   Chip,
   Empty,
   ErrorBox,
-  Input,
   Loading,
   Row,
+  SearchInput,
   SectionHeader,
   textStyle,
 } from "./components";
 import { ToolRunner } from "./ToolRunner";
-import {
-  DispatchInspectorModal,
-  type DispatchInspectorTab,
-} from "./DispatchInspector";
+import { DispatchInspectorModal, type DispatchInspectorTab } from "./DispatchInspector";
 import {
   asNumber,
   asRecord,
   asString,
+  errorMessage,
   formatDateTime,
   listItems,
 } from "./lib";
 import { useWorkspaceNameMaps } from "./workspace-names";
 import { useI18n } from "./i18n";
-
-const RANGES = [
-  { hours: 24, label: "近 24 小时" },
-  { hours: 24 * 7, label: "近 7 天" },
-  { hours: 24 * 30, label: "近 30 天" },
-  { hours: 24 * 90, label: "近 90 天" },
-];
-
-const PAGE_SIZE = 100;
-const MAX_PAGES = 5;
-const AUTO_REFRESH_MS = 30_000;
-const LONG_RUNNING_MS = 30 * 60 * 1000;
-const ACTIVE_STATUSES = new Set([
-  "RUNNING",
-  "STARTED",
-  "PENDING",
-  "IN_PROGRESS",
-  "QUEUED",
-]);
-
-type StatusFilter = "all" | "active" | "failed" | "paused" | "succeeded" | "canceled";
-
-const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
-  { id: "all", label: "全部" },
-  { id: "active", label: "活跃" },
-  { id: "failed", label: "失败" },
-  { id: "paused", label: "暂停" },
-  { id: "succeeded", label: "成功" },
-  { id: "canceled", label: "取消" },
-];
-
-function isActive(status: string): boolean {
-  return ACTIVE_STATUSES.has(status.toUpperCase());
-}
+import { awKey, useDebouncedValue } from "./query";
+import { useAwScope } from "./scope";
+import {
+  EXECUTION_AUTO_REFRESH_MS,
+  EXECUTION_LONG_RUNNING_MS,
+  EXECUTION_MAX_PAGES,
+  EXECUTION_PAGE_SIZE,
+  EXECUTION_RANGES,
+  EXECUTION_STATUS_FILTERS,
+  computeExecutionWindow,
+  filterExecutions,
+  isActiveExecution,
+  type ExecutionStatusFilter,
+} from "./executions/model";
 
 function formatAge(
   milliseconds: number,
@@ -83,12 +61,17 @@ function Metric({
   value,
   tone,
   theme,
+  active = false,
+  onPress,
 }: {
   label: string;
   value: number;
   tone: "default" | "success" | "warning" | "danger" | "accent";
   theme: PluginTheme;
+  active?: boolean;
+  onPress?: () => void;
 }) {
+  const { t } = useI18n();
   const color =
     tone === "success"
       ? theme.colors.statusSuccess
@@ -98,23 +81,34 @@ function Metric({
           ? theme.colors.statusDanger
           : tone === "accent"
             ? theme.colors.accent
-            : theme.colors.foreground;
+            : theme.colors.foregroundMuted;
   return (
-    <View
-      style={{
-        minWidth: 88,
-        paddingHorizontal: 11,
-        paddingVertical: 9,
+    <Pressable
+      accessibilityRole={onPress ? "button" : undefined}
+      accessibilityLabel={onPress ? t("查看{{label}}", { label: t(label) }) : undefined}
+      accessibilityState={onPress ? { selected: active } : undefined}
+      disabled={!onPress}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        minWidth: 76,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
         borderRadius: 9,
         borderWidth: 1,
-        borderColor: theme.colors.border,
-        backgroundColor: theme.colors.surface0,
+        borderColor: active ? theme.colors.accent : theme.colors.border,
+        backgroundColor: active ? theme.colors.surface2 : theme.colors.surface0,
         gap: 3,
-      }}
+        opacity: pressed ? 0.8 : 1,
+      })}
     >
-      <Text style={{ color, fontSize: 18, fontWeight: "600" }}>{value}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
+        <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }}>
+          {value}
+        </Text>
+      </View>
       <Text style={textStyle(theme, 10, true)}>{label}</Text>
-    </View>
+    </Pressable>
   );
 }
 
@@ -133,10 +127,12 @@ export function ExecutionsSection({
 }) {
   const call = useRpc(callToolRpc);
   const { t } = useI18n();
+  const { scope } = useAwScope();
   const [rangeHours, setRangeHours] = useState(24 * 7);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<ExecutionStatusFilter>("all");
   const [keyword, setKeyword] = useState("");
+  const [expandedRow, setExpandedRow] = useState<string | null>(null);
   const [runner, setRunner] = useState<{
     tool: ToolDescriptor;
     preset: Record<string, unknown>;
@@ -149,42 +145,42 @@ export function ExecutionsSection({
   } | null>(null);
   const { agentNames } = useWorkspaceNameMaps(workspaceId);
   const toolMap = useMemo(() => new Map(tools.map((tool) => [tool.name, tool])), [tools]);
-  const window = useMemo(() => {
-    const to = new Date();
-    const from = new Date(to.getTime() - rangeHours * 60 * 60 * 1000);
-    return { createdFrom: from.toISOString(), createdTo: to.toISOString() };
-  }, [rangeHours]);
+  const toolReady = toolMap.has("autowonder.list_workitem_executions");
+  const debouncedKeyword = useDebouncedValue(keyword, 300);
 
   const query = useQuery({
-    queryKey: ["aw", workspaceId, "executions", rangeHours],
+    queryKey: awKey(scope, workspaceId, "executions", rangeHours),
     queryFn: async () => {
+      // Compute the window inside the query function so every refresh pins a
+      // fresh window, while all cursor pages of one round share it.
+      const window = computeExecutionWindow(rangeHours, Date.now());
       const items: Record<string, unknown>[] = [];
       let cursor: string | undefined;
       let truncated = false;
-      for (let page = 0; page < MAX_PAGES; page += 1) {
+      for (let page = 0; page < EXECUTION_MAX_PAGES; page += 1) {
         const response = await call({
           name: "autowonder.list_workitem_executions",
           arguments: {
             workspaceId,
             ...window,
-            size: PAGE_SIZE,
+            size: EXECUTION_PAGE_SIZE,
             ...(cursor ? { cursor } : {}),
           },
         });
         if (response.isError) {
-          throw new Error(response.contentText ?? "执行记录加载失败");
+          throw new Error(response.contentText ?? t("执行记录加载失败"));
         }
         items.push(...listItems(response.data));
         const nextCursor = asString(asRecord(response.data).nextCursor);
         if (!nextCursor) break;
         cursor = nextCursor;
-        if (page === MAX_PAGES - 1) truncated = true;
+        if (page === EXECUTION_MAX_PAGES - 1) truncated = true;
       }
-      return { items, truncated };
+      return { items, truncated, window };
     },
-    enabled: toolMap.has("autowonder.list_workitem_executions"),
+    enabled: toolReady,
     retry: 1,
-    refetchInterval: autoRefresh ? AUTO_REFRESH_MS : false,
+    refetchInterval: autoRefresh ? EXECUTION_AUTO_REFRESH_MS : false,
   });
 
   const items = query.data?.items ?? [];
@@ -201,10 +197,10 @@ export function ExecutionsSection({
     const now = Date.now();
     for (const item of items) {
       const status = asString(item.status).toUpperCase();
-      if (isActive(status)) {
+      if (isActiveExecution(status)) {
         counts.active += 1;
         const createdAt = Date.parse(asString(item.createdAt));
-        if (Number.isFinite(createdAt) && now - createdAt > LONG_RUNNING_MS) {
+        if (Number.isFinite(createdAt) && now - createdAt > EXECUTION_LONG_RUNNING_MS) {
           counts.longRunning += 1;
         }
       } else if (status === "FAILED") {
@@ -220,25 +216,19 @@ export function ExecutionsSection({
     return counts;
   }, [items]);
 
-  const filtered = useMemo(() => {
-    const search = keyword.trim().toLowerCase();
-    return items.filter((item) => {
-      const status = asString(item.status).toUpperCase();
-      if (statusFilter === "active" && !isActive(status)) return false;
-      if (statusFilter === "failed" && status !== "FAILED") return false;
-      if (statusFilter === "paused" && status !== "PAUSED") return false;
-      if (statusFilter === "succeeded" && status !== "SUCCEEDED") return false;
-      if (statusFilter === "canceled" && status !== "CANCELED") return false;
-      if (!search) return true;
-      const agentId = asNumber(item.agentId);
-      const agentLabel =
-        agentId !== undefined ? `${agentNames.get(agentId) ?? ""} ${agentId}` : "";
-      return [asString(item.dispatchId), asString(item.workitemId), status, agentLabel]
-        .join(" ")
-        .toLowerCase()
-        .includes(search);
-    });
-  }, [items, keyword, statusFilter, agentNames]);
+  const filtered = useMemo(
+    () =>
+      filterExecutions(
+        items,
+        statusFilter,
+        debouncedKeyword,
+        (agentId) => agentNames.get(agentId) ?? "",
+        Date.now(),
+      ),
+    [items, statusFilter, debouncedKeyword, agentNames],
+  );
+  const hasActiveFilters = statusFilter !== "all" || keyword.trim() !== "";
+  const window = query.data?.window;
 
   function openTool(name: string, preset: Record<string, unknown>) {
     const tool = toolMap.get(name);
@@ -246,45 +236,108 @@ export function ExecutionsSection({
     setRunner({ tool, preset: { workspaceId, ...preset } });
   }
 
+  function clearFilters() {
+    setStatusFilter("all");
+    setKeyword("");
+  }
+
   return (
-    <View style={{ gap: 14 }}>
+    <View style={{ gap: 12 }}>
       <SectionHeader
         title="执行监控"
-        subtitle={`${t("{{start}} 至 {{end}}", {
-          start: window.createdFrom.slice(0, 10),
-          end: window.createdTo.slice(0, 10),
-        })} · ${t("已加载 {{count}} 条", { count: items.length })}${
-          query.data?.truncated
-            ? t("（最多 500 条，缩小时间范围可查看更多）")
-            : ""
-        }`}
-        theme={theme}
-        trailing={
-          <Button
-            label="刷新"
-            theme={theme}
-            compact
-            icon="RefreshCw"
-            disabled={query.isFetching}
-            onPress={() => void query.refetch()}
-          />
+        subtitle={
+          window
+            ? `${t("{{start}} 至 {{end}}", {
+                start: window.createdFrom.slice(0, 10),
+                end: window.createdTo.slice(0, 10),
+              })} · ${t("已加载 {{count}} 条", { count: items.length })}${
+                query.data?.truncated
+                  ? t("（最多 500 条，缩小时间范围可查看更多）")
+                  : ""
+              }`
+            : t("读取执行记录…")
         }
+        theme={theme}
       />
 
-      <Card theme={theme}>
-        <Row gap={8} wrap>
-          <Metric label="总数" value={summary.total} tone="default" theme={theme} />
-          <Metric label="活跃" value={summary.active} tone="accent" theme={theme} />
-          <Metric label="长尾 > 30 分钟" value={summary.longRunning} tone="warning" theme={theme} />
-          <Metric label="失败" value={summary.failed} tone="danger" theme={theme} />
-          <Metric label="暂停" value={summary.paused} tone="warning" theme={theme} />
-          <Metric label="成功" value={summary.succeeded} tone="success" theme={theme} />
-          <Metric label="取消" value={summary.canceled} tone="default" theme={theme} />
-        </Row>
-      </Card>
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: 8,
+          padding: 10,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          backgroundColor: theme.colors.surface1,
+        }}
+      >
+        <Metric
+          label="总数"
+          value={summary.total}
+          tone="default"
+          theme={theme}
+          active={statusFilter === "all"}
+          onPress={() => setStatusFilter("all")}
+        />
+        <Metric
+          label="活跃"
+          value={summary.active}
+          tone="accent"
+          theme={theme}
+          active={statusFilter === "active"}
+          onPress={() => setStatusFilter((current) => (current === "active" ? "all" : "active"))}
+        />
+        <Metric
+          label="长尾 > 30 分钟"
+          value={summary.longRunning}
+          tone="warning"
+          theme={theme}
+          active={statusFilter === "long_running"}
+          onPress={() =>
+            setStatusFilter((current) => (current === "long_running" ? "all" : "long_running"))
+          }
+        />
+        <Metric
+          label="失败"
+          value={summary.failed}
+          tone="danger"
+          theme={theme}
+          active={statusFilter === "failed"}
+          onPress={() => setStatusFilter((current) => (current === "failed" ? "all" : "failed"))}
+        />
+        <Metric
+          label="暂停"
+          value={summary.paused}
+          tone="warning"
+          theme={theme}
+          active={statusFilter === "paused"}
+          onPress={() => setStatusFilter((current) => (current === "paused" ? "all" : "paused"))}
+        />
+        <Metric
+          label="成功"
+          value={summary.succeeded}
+          tone="success"
+          theme={theme}
+          active={statusFilter === "succeeded"}
+          onPress={() =>
+            setStatusFilter((current) => (current === "succeeded" ? "all" : "succeeded"))
+          }
+        />
+        <Metric
+          label="取消"
+          value={summary.canceled}
+          tone="default"
+          theme={theme}
+          active={statusFilter === "canceled"}
+          onPress={() =>
+            setStatusFilter((current) => (current === "canceled" ? "all" : "canceled"))
+          }
+        />
+      </View>
 
-      <Row gap={6} wrap>
-        {RANGES.map((range) => (
+      <Row gap={6}>
+        {EXECUTION_RANGES.map((range) => (
           <Chip
             key={range.hours}
             label={range.label}
@@ -301,8 +354,22 @@ export function ExecutionsSection({
         />
       </Row>
 
-      <Row gap={6} wrap>
-        {STATUS_FILTERS.map((filter) => (
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <View style={{ flexGrow: 1, minWidth: compact ? 170 : 220, maxWidth: 360 }}>
+          <SearchInput
+            value={keyword}
+            onChangeText={setKeyword}
+            placeholder="搜索派发 ID、工单 ID、数字员工…"
+            theme={theme}
+          />
+        </View>
+        {hasActiveFilters ? (
+          <Button label="清空筛选" theme={theme} compact icon="X" onPress={clearFilters} />
+        ) : null}
+      </View>
+
+      <Row gap={6}>
+        {EXECUTION_STATUS_FILTERS.map((filter) => (
           <Chip
             key={filter.id}
             label={filter.label}
@@ -313,18 +380,18 @@ export function ExecutionsSection({
         ))}
       </Row>
 
-      <Input
-        value={keyword}
-        onChangeText={setKeyword}
-        placeholder="搜索派发 ID、工单 ID、数字员工…"
-        theme={theme}
-      />
-
-      {query.isLoading ? <Loading theme={theme} label="读取执行记录…" /> : null}
-      {query.error ? (
+      {!toolReady ? (
+        <ErrorBox
+          error={new Error(
+            t("工具 {{tool}} 不可用", { tool: "autowonder.list_workitem_executions" }),
+          )}
+          theme={theme}
+        />
+      ) : query.isLoading ? (
+        <Loading theme={theme} label={t("读取执行记录…")} />
+      ) : query.error ? (
         <ErrorBox error={query.error} theme={theme} onRetry={() => void query.refetch()} />
-      ) : null}
-      {!query.isLoading && !query.error && filtered.length === 0 ? (
+      ) : filtered.length === 0 ? (
         <Empty
           title="暂无执行记录"
           hint={
@@ -333,160 +400,183 @@ export function ExecutionsSection({
               : "该时间范围内没有工单派发。"
           }
           theme={theme}
+          action={
+            hasActiveFilters ? (
+              <Button label="清空筛选" theme={theme} compact onPress={clearFilters} />
+            ) : undefined
+          }
         />
-      ) : null}
-
-      <View style={{ gap: 8 }}>
-        {filtered.map((item) => {
-          const dispatchId = asNumber(item.dispatchId);
-          const workitemId = asNumber(item.workitemId);
-          const agentId = asNumber(item.agentId);
-          const status = asString(item.status);
-          const active = isActive(status);
-          const createdAt = Date.parse(asString(item.createdAt));
-          const age = Number.isFinite(createdAt) ? Date.now() - createdAt : undefined;
-          const longRunning = active && age !== undefined && age > LONG_RUNNING_MS;
-          const agentLabel =
-            agentId !== undefined
-              ? `${agentNames.get(agentId) ?? t("数字员工")} #${agentId}`
-              : "—";
-          return (
-            <Card
-              key={String(dispatchId ?? `${workitemId}-${asString(item.createdAt)}`)}
-              theme={theme}
-            >
-              <Row gap={8} wrap>
-                <Badge label={status || "—"} theme={theme} />
-                {longRunning ? <Badge label="长尾" theme={theme} tone="warning" /> : null}
-                <Text style={{ color: theme.colors.foreground, fontSize: 13, flex: 1 }}>
-                  {t("工单 #{{workitem}} · 派发 #{{dispatch}}", {
-                    workitem: String(workitemId ?? "—"),
-                    dispatch: String(dispatchId ?? "—"),
-                  })}
-                </Text>
-                <Text style={textStyle(theme, 11, true)}>
-                  {formatDateTime(item.createdAt)}
-                </Text>
-              </Row>
-              <Row gap={8} wrap>
-                <Text style={textStyle(theme, 11, true)}>
-                  {t("数字员工：{{name}}", { name: agentLabel })}
-                </Text>
-                {active && age !== undefined ? (
-                  <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
-                    {t("已运行 {{age}}", { age: formatAge(age, t) })}
+      ) : (
+        <View style={{ gap: 8 }}>
+          {filtered.map((item) => {
+            const dispatchId = asNumber(item.dispatchId);
+            const workitemId = asNumber(item.workitemId);
+            const agentId = asNumber(item.agentId);
+            const status = asString(item.status);
+            const active = isActiveExecution(status);
+            const createdAt = Date.parse(asString(item.createdAt));
+            const age = Number.isFinite(createdAt) ? Date.now() - createdAt : undefined;
+            const longRunning = active && age !== undefined && age > EXECUTION_LONG_RUNNING_MS;
+            const agentLabel =
+              agentId !== undefined
+                ? `${agentNames.get(agentId) ?? t("数字员工")} #${agentId}`
+                : "—";
+            const rowKey = String(dispatchId ?? `${workitemId}-${asString(item.createdAt)}`);
+            const rowExpanded = expandedRow === rowKey;
+            const canPause =
+              active &&
+              dispatchId !== undefined &&
+              workitemId !== undefined &&
+              toolMap.has("autowonder.pause_dispatch");
+            const hasMoreActions =
+              canPause ||
+              (dispatchId !== undefined &&
+                (toolMap.has("autowonder.get_dispatch_runtime_trace") ||
+                  toolMap.has("autowonder.get_dispatch_activities") ||
+                  toolMap.has("autowonder.get_dispatch_diagnostics"))) ||
+              (workitemId !== undefined &&
+                toolMap.has("autowonder.get_delivery_recovery"));
+            return (
+              <View
+                key={rowKey}
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  borderRadius: 9,
+                  backgroundColor: theme.colors.surface1,
+                  padding: 11,
+                  gap: 7,
+                }}
+              >
+                <Row gap={8}>
+                  <Badge label={status || "—"} theme={theme} />
+                  {longRunning ? <Badge label="长尾" theme={theme} tone="warning" /> : null}
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: theme.colors.foreground, fontSize: 13, flex: 1 }}
+                  >
+                    {t("工单 #{{workitem}} · 派发 #{{dispatch}}", {
+                      workitem: String(workitemId ?? "—"),
+                      dispatch: String(dispatchId ?? "—"),
+                    })}
                   </Text>
+                  <Text style={textStyle(theme, 11, true)}>
+                    {formatDateTime(item.createdAt)}
+                  </Text>
+                </Row>
+                <Row gap={8}>
+                  <Text style={textStyle(theme, 11, true)}>
+                    {t("数字员工：{{name}}", { name: agentLabel })}
+                  </Text>
+                  {active && age !== undefined ? (
+                    <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
+                      {t("已运行 {{age}}", { age: formatAge(age, t) })}
+                    </Text>
+                  ) : null}
+                </Row>
+                <Row gap={6}>
+                  <Button
+                    label="工单"
+                    theme={theme}
+                    compact={compact}
+                    icon="ArrowRight"
+                    disabled={workitemId === undefined || !onOpenWorkitem}
+                    onPress={() => {
+                      if (workitemId !== undefined) onOpenWorkitem?.(workitemId);
+                    }}
+                  />
+                  <Button
+                    label="活动"
+                    theme={theme}
+                    compact={compact}
+                    icon="Activity"
+                    disabled={
+                      !toolMap.has("autowonder.get_dispatch_activities") ||
+                      dispatchId === undefined
+                    }
+                    onPress={() => {
+                      if (dispatchId !== undefined) {
+                        setInspector({ mode: "activities", dispatchId, workitemId, status });
+                      }
+                    }}
+                  />
+                  <Button
+                    label="诊断"
+                    theme={theme}
+                    compact={compact}
+                    icon="Stethoscope"
+                    disabled={
+                      !toolMap.has("autowonder.get_dispatch_diagnostics") ||
+                      dispatchId === undefined
+                    }
+                    onPress={() => {
+                      if (dispatchId !== undefined) {
+                        setInspector({ mode: "diagnostics", dispatchId, workitemId, status });
+                      }
+                    }}
+                  />
+                  {hasMoreActions ? (
+                    <Button
+                      label={rowExpanded ? "收起" : "更多"}
+                      theme={theme}
+                      compact={compact}
+                      icon={rowExpanded ? "ChevronUp" : "ChevronDown"}
+                      onPress={() =>
+                        setExpandedRow((current) => (current === rowKey ? null : rowKey))
+                      }
+                    />
+                  ) : null}
+                </Row>
+                {rowExpanded ? (
+                  <Row gap={6}>
+                    <Button
+                      label="轨迹"
+                      theme={theme}
+                      compact={compact}
+                      icon="Route"
+                      disabled={
+                        !toolMap.has("autowonder.get_dispatch_runtime_trace") ||
+                        dispatchId === undefined
+                      }
+                      onPress={() => {
+                        if (dispatchId !== undefined) {
+                          setInspector({ mode: "trace", dispatchId, workitemId, status });
+                        }
+                      }}
+                    />
+                    {canPause ? (
+                      <Button
+                        label="暂停"
+                        theme={theme}
+                        compact={compact}
+                        icon="Pause"
+                        onPress={() => {
+                          if (dispatchId !== undefined && workitemId !== undefined) {
+                            openTool("autowonder.pause_dispatch", { dispatchId, workitemId });
+                          }
+                        }}
+                      />
+                    ) : null}
+                    <Button
+                      label="恢复信息"
+                      theme={theme}
+                      compact={compact}
+                      icon="RotateCcw"
+                      disabled={
+                        !toolMap.has("autowonder.get_delivery_recovery") ||
+                        workitemId === undefined
+                      }
+                      onPress={() =>
+                        openTool("autowonder.get_delivery_recovery", { workitemId })
+                      }
+                    />
+                  </Row>
                 ) : null}
-              </Row>
-              <Row gap={6} wrap>
-                <Button
-                  label="工单"
-                  theme={theme}
-                  compact
-                  icon="ArrowRight"
-                  disabled={workitemId === undefined || !onOpenWorkitem}
-                  onPress={() => {
-                    if (workitemId !== undefined) onOpenWorkitem?.(workitemId);
-                  }}
-                />
-                <Button
-                  label="活动"
-                  theme={theme}
-                  compact
-                  icon="Activity"
-                  disabled={
-                    !toolMap.has("autowonder.get_dispatch_activities") ||
-                    dispatchId === undefined
-                  }
-                  onPress={() => {
-                    if (dispatchId !== undefined) {
-                      setInspector({
-                        mode: "activities",
-                        dispatchId,
-                        workitemId,
-                        status,
-                      });
-                    }
-                  }}
-                />
-                <Button
-                  label="轨迹"
-                  theme={theme}
-                  compact
-                  icon="Route"
-                  disabled={
-                    !toolMap.has("autowonder.get_dispatch_runtime_trace") ||
-                    dispatchId === undefined
-                  }
-                  onPress={() => {
-                    if (dispatchId !== undefined) {
-                      setInspector({
-                        mode: "trace",
-                        dispatchId,
-                        workitemId,
-                        status,
-                      });
-                    }
-                  }}
-                />
-                <Button
-                  label="诊断"
-                  theme={theme}
-                  compact
-                  icon="Stethoscope"
-                  disabled={
-                    !toolMap.has("autowonder.get_dispatch_diagnostics") ||
-                    dispatchId === undefined
-                  }
-                  onPress={() => {
-                    if (dispatchId !== undefined) {
-                      setInspector({
-                        mode: "diagnostics",
-                        dispatchId,
-                        workitemId,
-                        status,
-                      });
-                    }
-                  }}
-                />
-                <Button
-                  label="暂停"
-                  theme={theme}
-                  compact
-                  icon="Pause"
-                  disabled={
-                    !toolMap.has("autowonder.pause_dispatch") || workitemId === undefined
-                  }
-                  onPress={() =>
-                    openTool("autowonder.pause_dispatch", {
-                      dispatchId,
-                      workitemId,
-                    })
-                  }
-                />
-                <Button
-                  label="恢复信息"
-                  theme={theme}
-                  compact
-                  icon="RotateCcw"
-                  disabled={
-                    !toolMap.has("autowonder.get_delivery_recovery") ||
-                    workitemId === undefined
-                  }
-                  onPress={() =>
-                    openTool("autowonder.get_delivery_recovery", { workitemId })
-                  }
-                />
-              </Row>
-              {compact ? null : (
-                <Text translate={false} style={textStyle(theme, 11, true)}>
-                  {t("活动、轨迹与诊断以时间线和结构化视图展示，原始 JSON 可展开查看。")}
-                </Text>
-              )}
-            </Card>
-          );
-        })}
-      </View>
+              </View>
+            );
+          })}
+        </View>
+      )}
 
       {runner ? (
         <ToolRunner
@@ -495,7 +585,6 @@ export function ExecutionsSection({
           preset={runner.preset}
           theme={theme}
           onClose={() => setRunner(null)}
-          onSuccess={() => void query.refetch()}
         />
       ) : null}
 

@@ -3,11 +3,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { callToolRpc } from "../shared/contracts";
 import { asNumber, asString, listItems } from "./lib";
+import { optionsKey } from "./query";
+import { useAwScope } from "./scope";
 
 export function useWorkspaceNameMaps(workspaceId: number) {
   const call = useRpc(callToolRpc);
+  const { scope } = useAwScope();
   const agentsQuery = useQuery({
-    queryKey: ["aw", workspaceId, "workspace-agents"],
+    queryKey: optionsKey(scope, workspaceId, "agents"),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_agents",
@@ -16,10 +19,11 @@ export function useWorkspaceNameMaps(workspaceId: number) {
       if (response.isError) throw new Error(response.contentText ?? "数字员工加载失败");
       return response.data;
     },
+    staleTime: 60_000,
     retry: 1,
   });
   const squadsQuery = useQuery({
-    queryKey: ["aw", workspaceId, "workspace-squads"],
+    queryKey: optionsKey(scope, workspaceId, "squads"),
     queryFn: async () => {
       const response = await call({
         name: "autowonder.list_squads",
@@ -28,6 +32,7 @@ export function useWorkspaceNameMaps(workspaceId: number) {
       if (response.isError) throw new Error(response.contentText ?? "小队加载失败");
       return response.data;
     },
+    staleTime: 60_000,
     retry: 1,
   });
 

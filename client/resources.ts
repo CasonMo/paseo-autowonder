@@ -1,5 +1,4 @@
 import type { ResourceDef } from "./ResourceSection";
-import { WorkitemDetailExtra } from "./WorkitemDetailExtra";
 import { WorkitemQuickActions } from "./WorkitemQuickActions";
 import { SdlcDetailExtra } from "./SdlcDetailExtra";
 import { AgentDetailExtra } from "./AgentDetailExtra";
@@ -94,7 +93,6 @@ export const workitemResource: ResourceDef = {
     },
   ],
   ActionsExtra: WorkitemQuickActions,
-  DetailExtra: WorkitemDetailExtra,
 };
 
 export const agentResource: ResourceDef = {

@@ -1,0 +1,593 @@
+import { useRpc } from "@getpaseo/plugin/client";
+import { useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { Pressable, ScrollView, View } from "react-native";
+import { Text } from "../Text";
+import { useI18n } from "../i18n";
+import { callToolRpc } from "../../shared/contracts";
+import { Badge, Button, Divider, Loading, Row, textStyle } from "../components";
+import { awKey, optionsKey } from "../query";
+import { useAwScope } from "../scope";
+import {
+  asArray,
+  asNumber,
+  asRecord,
+  asString,
+  displayStatus,
+  errorMessage,
+  formatDateTime,
+  formatValue,
+  listItems,
+} from "../lib";
+
+const RESTART_COLUMNS = [
+  { label: "轮次", width: 48 },
+  { label: "状态", width: 100 },
+  { label: "数字员工", width: 170 },
+  { label: "操作人", width: 104 },
+  { label: "创建时间", width: 124 },
+  { label: "更新时间", width: 124 },
+] as const;
+
+export function WorkitemDelivery({
+  data,
+  workspaceId,
+  theme,
+  compact,
+  onChanged,
+}: {
+  data: Record<string, unknown>;
+  workspaceId: number;
+  theme: PluginTheme;
+  compact: boolean;
+  onChanged: () => void;
+}) {
+  const { t } = useI18n();
+  const call = useRpc(callToolRpc);
+  const toast = useToast();
+  const { scope } = useAwScope();
+  const workitemId = asNumber(data.id);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [showRecovery, setShowRecovery] = useState(false);
+  const [showExecutions, setShowExecutions] = useState(false);
+  const [expandedExecution, setExpandedExecution] = useState<number | null>(null);
+
+  useEffect(() => {
+    setConfirmKey(null);
+    setShowRecovery(false);
+    setShowExecutions(false);
+    setExpandedExecution(null);
+  }, [workitemId]);
+
+  const recoveryQuery = useQuery({
+    queryKey: awKey(scope, workspaceId, "workitem-delivery", workitemId),
+    queryFn: async () => {
+      const response = await call({
+        name: "autowonder.get_delivery_recovery",
+        arguments: { workspaceId, workitemId },
+      });
+      if (response.isError) throw new Error(response.contentText ?? t("交付恢复加载失败"));
+      return response.data;
+    },
+    enabled: workitemId !== undefined,
+    retry: 1,
+  });
+  const agentsQuery = useQuery({
+    queryKey: optionsKey(scope, workspaceId, "agents"),
+    queryFn: async () => {
+      const response = await call({
+        name: "autowonder.list_agents",
+        arguments: { workspaceId, size: 100 },
+      });
+      if (response.isError) throw new Error(response.contentText ?? t("数字员工加载失败"));
+      return response.data;
+    },
+    retry: 1,
+  });
+
+  const recovery = asRecord(recoveryQuery.data);
+  const executions = asArray(recovery.executions).map(asRecord);
+  const restarts = asArray(recovery.restarts).map(asRecord);
+  const agents = listItems(agentsQuery.data, "items");
+  const agentNames = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const agent of agents) {
+      const id = asNumber(agent.id);
+      if (id !== undefined) map.set(id, asString(agent.name));
+    }
+    return map;
+  }, [agents]);
+  const dispatchAgents = useMemo(() => {
+    const map = new Map<number, { id: number; name: string }>();
+    for (const execution of executions) {
+      const dispatchId = asNumber(execution.dispatchId);
+      const agentId = asNumber(execution.agentId);
+      if (dispatchId === undefined || agentId === undefined) continue;
+      map.set(dispatchId, {
+        id: agentId,
+        name: asString(execution.agentName) || agentNames.get(agentId) || "",
+      });
+    }
+    return map;
+  }, [executions, agentNames]);
+  const executionSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const execution of executions) {
+      const status = asString(execution.status) || "UNKNOWN";
+      counts.set(status, (counts.get(status) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .map(([status, count]) => `${displayStatus(status) || status} ${count}`)
+      .join(" · ");
+  }, [executions]);
+
+  async function pauseExecution(dispatchId: number) {
+    if (workitemId === undefined || busy !== null) return;
+    setBusy(`pause-${dispatchId}`);
+    try {
+      const response = await call({
+        name: "autowonder.pause_dispatch",
+        arguments: { workspaceId, workitemId, dispatchId },
+      });
+      if (response.isError) {
+        toast.error(response.contentText ?? t("暂停失败"));
+        return;
+      }
+      toast.show(t("已提交暂停"), { variant: "success" });
+      void recoveryQuery.refetch();
+      onChanged();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deliveryAction(action: string, dispatchId?: number, key?: string) {
+    if (workitemId === undefined || busy !== null) return;
+    const confirm = key ?? `${action}-${dispatchId ?? "workitem"}`;
+    const destructive = ["cancel", "close"].includes(action);
+    if (destructive && confirmKey !== confirm) {
+      setConfirmKey(confirm);
+      toast.show(t("再点一次确认"), { variant: "warning" });
+      return;
+    }
+    setBusy(confirm);
+    try {
+      const response = await call({
+        name: "autowonder.control_delivery",
+        arguments: {
+          workspaceId,
+          workitemId,
+          action,
+          ...(dispatchId !== undefined ? { dispatchId } : {}),
+        },
+      });
+      if (response.isError) {
+        toast.error(response.contentText ?? t("操作失败"));
+        return;
+      }
+      toast.show(t("操作已提交"), { variant: "success" });
+      setConfirmKey(null);
+      void recoveryQuery.refetch();
+      onChanged();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (workitemId === undefined) return null;
+
+  return (
+    <View style={{ gap: 10 }}>
+      <View
+        style={{
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          borderRadius: 10,
+          backgroundColor: theme.colors.surface1,
+          padding: 12,
+          gap: 10,
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("交付恢复")}
+          accessibilityState={{ expanded: showRecovery }}
+          onPress={() => setShowRecovery((value) => !value)}
+          style={({ pressed }) => ({
+            minHeight: 36,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            opacity: pressed ? 0.8 : 1,
+          })}
+        >
+          <Text style={textStyle(theme, 12, true)}>{t("交付恢复")}</Text>
+          {recovery.closed === true ? (
+            <Badge label={t("已关闭")} theme={theme} tone="muted" />
+          ) : null}
+          <Badge label={String(executions.length)} theme={theme} tone="accent" />
+          <View style={{ flex: 1 }} />
+          <Icon
+            name={showRecovery ? "ChevronUp" : "ChevronDown"}
+            size={15}
+            color={theme.colors.foregroundMuted}
+          />
+        </Pressable>
+
+        {showRecovery ? (
+          <>
+            <Row gap={6}>
+              <Button
+                label={
+                  showExecutions
+                    ? "收起执行记录"
+                    : t("展开执行记录（{{count}}）", { count: executions.length })
+                }
+                theme={theme}
+                compact={compact}
+                icon={showExecutions ? "ChevronUp" : "ChevronDown"}
+                onPress={() => {
+                  if (showExecutions) setExpandedExecution(null);
+                  setShowExecutions((value) => !value);
+                }}
+              />
+              <Button
+                label={recoveryQuery.isFetching ? "刷新中…" : "刷新"}
+                theme={theme}
+                compact={compact}
+                icon="RefreshCw"
+                disabled={recoveryQuery.isFetching}
+                onPress={() => void recoveryQuery.refetch()}
+              />
+              <Button
+                label={
+                  recovery.closed === true
+                    ? "重新打开"
+                    : confirmKey === "close-workitem"
+                      ? "再点确认"
+                      : "关闭工单"
+                }
+                theme={theme}
+                compact={compact}
+                tone={recovery.closed === true ? "default" : "danger"}
+                disabled={busy !== null}
+                onPress={() =>
+                  void deliveryAction(
+                    recovery.closed === true ? "reopen" : "close",
+                    undefined,
+                    recovery.closed === true ? "reopen-workitem" : "close-workitem",
+                  )
+                }
+              />
+            </Row>
+
+            {executions.length > 0 ? (
+              <Text style={textStyle(theme, 10, true)}>
+                {executionSummary}
+                {restarts.length > 0 ? ` · ${t("重启记录")} ${restarts.length}` : ""}
+              </Text>
+            ) : null}
+
+            {recoveryQuery.isLoading ? (
+              <Loading theme={theme} label={t("读取交付记录…")} />
+            ) : null}
+            {recoveryQuery.error ? (
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>
+                  {errorMessage(recoveryQuery.error)}
+                </Text>
+                <Button
+                  label="重试"
+                  theme={theme}
+                  compact
+                  onPress={() => void recoveryQuery.refetch()}
+                />
+              </View>
+            ) : null}
+            {!recoveryQuery.isLoading && !recoveryQuery.error && executions.length === 0 ? (
+              <Text style={textStyle(theme, 11, true)}>{t("暂无执行记录")}</Text>
+            ) : null}
+
+            {showExecutions
+              ? executions.map((execution, index) => {
+                  const dispatchId = asNumber(execution.dispatchId);
+                  const status = asString(execution.status);
+                  const active = ["DISPATCHED", "ACKED", "RUNNING"].includes(status);
+                  const rowKey = dispatchId ?? -index - 1;
+                  const cancelKey = `cancel-${dispatchId ?? index}`;
+                  const expanded = expandedExecution === rowKey;
+                  return (
+                    <View
+                      key={String(rowKey)}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: theme.colors.border,
+                        borderRadius: 7,
+                        backgroundColor: theme.colors.surface0,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`${t("派发")} #${asString(dispatchId) || "—"}`}
+                        accessibilityState={{ expanded }}
+                        onPress={() =>
+                          setExpandedExecution((current) =>
+                            current === rowKey ? null : rowKey,
+                          )
+                        }
+                        style={({ pressed }) => ({
+                          minHeight: 40,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: 8,
+                          opacity: pressed ? 0.8 : 1,
+                        })}
+                      >
+                        <Text
+                          style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}
+                        >
+                          {t("派发")} #{asString(dispatchId) || "—"}
+                        </Text>
+                        {status ? <Badge label={displayStatus(status)} theme={theme} /> : null}
+                        {asString(execution.phase) ? (
+                          <Badge label={asString(execution.phase)} theme={theme} tone="muted" />
+                        ) : null}
+                        {asNumber(execution.attempt) !== undefined ? (
+                          <Text style={textStyle(theme, 10, true)}>
+                            {t("尝试")} {asNumber(execution.attempt)}
+                          </Text>
+                        ) : null}
+                        {asString(execution.updatedAt) ? (
+                          <Text style={textStyle(theme, 10, true)}>
+                            {formatDateTime(execution.updatedAt)}
+                          </Text>
+                        ) : null}
+                        <View style={{ flex: 1 }} />
+                        <Icon
+                          name={expanded ? "ChevronUp" : "ChevronDown"}
+                          size={13}
+                          color={theme.colors.foregroundMuted}
+                        />
+                      </Pressable>
+                      {expanded ? (
+                        <View
+                          style={{
+                            paddingHorizontal: 8,
+                            paddingBottom: 8,
+                            gap: 4,
+                            borderTopWidth: 1,
+                            borderTopColor: theme.colors.border,
+                          }}
+                        >
+                          <Text style={textStyle(theme, 10, true)}>
+                            {t("数字员工")} #{asString(execution.agentId) || "—"}
+                            {asString(execution.errorCode)
+                              ? ` · ${asString(execution.errorCode)}`
+                              : ""}
+                          </Text>
+                          {asString(execution.error) ? (
+                            <Text
+                              selectable
+                              translate={false}
+                              style={{ color: theme.colors.statusDanger, fontSize: 10 }}
+                            >
+                              {asString(execution.error)}
+                            </Text>
+                          ) : null}
+                          {execution.recovery !== undefined ? (
+                            <Text selectable translate={false} style={textStyle(theme, 10, true)}>
+                              {formatValue(execution.recovery)}
+                            </Text>
+                          ) : null}
+                          <Row gap={6}>
+                            {active && dispatchId !== undefined ? (
+                              <Button
+                                label={busy === `pause-${dispatchId}` ? "暂停中…" : "暂停"}
+                                theme={theme}
+                                compact
+                                icon="Pause"
+                                disabled={busy !== null}
+                                onPress={() => void pauseExecution(dispatchId)}
+                              />
+                            ) : null}
+                            {execution.retryable === true && dispatchId !== undefined ? (
+                              <Button
+                                label={busy === `retry-${dispatchId}` ? "重试中…" : "重试"}
+                                theme={theme}
+                                compact
+                                icon="RefreshCw"
+                                disabled={busy !== null}
+                                onPress={() => void deliveryAction("retry", dispatchId)}
+                              />
+                            ) : null}
+                            {active && dispatchId !== undefined ? (
+                              <Button
+                                label={confirmKey === cancelKey ? "再点确认" : "取消"}
+                                theme={theme}
+                                compact
+                                tone="danger"
+                                icon="X"
+                                disabled={busy !== null}
+                                onPress={() => void deliveryAction("cancel", dispatchId)}
+                              />
+                            ) : null}
+                          </Row>
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })
+              : null}
+
+            {restarts.length > 0 ? (
+              <View style={{ gap: 4 }}>
+                <Divider theme={theme} />
+                <Text style={textStyle(theme, 11, true)}>
+                  {t("重启记录")} · {restarts.length}
+                </Text>
+                <ScrollView
+                  horizontal
+                  nestedScrollEnabled
+                  showsHorizontalScrollIndicator
+                  style={{ maxWidth: "100%" }}
+                >
+                  <View
+                    style={{
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      borderRadius: 6,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <View style={{ flexDirection: "row", backgroundColor: theme.colors.surface2 }}>
+                      {RESTART_COLUMNS.map((column, columnIndex) => (
+                        <View
+                          key={column.label}
+                          style={{
+                            width: column.width,
+                            paddingHorizontal: 8,
+                            paddingVertical: 6,
+                            borderRightWidth: columnIndex === RESTART_COLUMNS.length - 1 ? 0 : 1,
+                            borderRightColor: theme.colors.border,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: theme.colors.foreground,
+                              fontSize: 11,
+                              fontWeight: "600",
+                            }}
+                          >
+                            {t(column.label)}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                    {restarts.map((restart, index) => {
+                      const restartStatus = asString(restart.status);
+                      const stopReason = asString(restart.stop_reason);
+                      const operatorId = asString(restart.requested_by);
+                      const operatorType = asString(restart.operator_type);
+                      const dispatchId = asNumber(restart.dispatch_id);
+                      const dispatchAgent =
+                        dispatchId !== undefined ? dispatchAgents.get(dispatchId) : undefined;
+                      const agentId = asNumber(restart.agent_id) ?? dispatchAgent?.id;
+                      const agentName =
+                        asString(restart.agent_name) ||
+                        dispatchAgent?.name ||
+                        (agentId !== undefined ? agentNames.get(agentId) : "") ||
+                        "";
+                      const cells: { text: string; color: string; subtext?: string }[] = [
+                        {
+                          text: asString(restart.restart_round) || String(index + 1),
+                          color: theme.colors.foreground,
+                        },
+                        {
+                          text: restartStatus ? t(displayStatus(restartStatus)) : "—",
+                          color:
+                            restartStatus === "FAILED" || restartStatus === "ERROR"
+                              ? theme.colors.statusDanger
+                              : restartStatus === "STARTED"
+                                ? theme.colors.accent
+                                : theme.colors.foregroundMuted,
+                          subtext: stopReason || undefined,
+                        },
+                        {
+                          text:
+                            agentId !== undefined
+                              ? `${agentName || t("数字员工")} #${agentId}`
+                              : dispatchId !== undefined
+                                ? `#${dispatchId}`
+                                : "—",
+                          color:
+                            agentId !== undefined
+                              ? theme.colors.foreground
+                              : theme.colors.foregroundMuted,
+                        },
+                        {
+                          text: operatorId
+                            ? `#${operatorId}${operatorType ? ` · ${t(displayStatus(operatorType))}` : ""}`
+                            : "—",
+                          color: operatorId ? theme.colors.foreground : theme.colors.foregroundMuted,
+                        },
+                        {
+                          text: asString(restart.gmt_create)
+                            ? formatDateTime(restart.gmt_create)
+                            : "—",
+                          color: theme.colors.foreground,
+                        },
+                        {
+                          text: asString(restart.gmt_modified)
+                            ? formatDateTime(restart.gmt_modified)
+                            : "—",
+                          color: theme.colors.foreground,
+                        },
+                      ];
+                      return (
+                        <View
+                          key={String(asString(restart.id) || index)}
+                          style={{
+                            flexDirection: "row",
+                            borderTopWidth: 1,
+                            borderTopColor: theme.colors.border,
+                            backgroundColor:
+                              index % 2 === 1 ? theme.colors.surface0 : "transparent",
+                          }}
+                        >
+                          {cells.map((cell, columnIndex) => (
+                            <View
+                              key={RESTART_COLUMNS[columnIndex]?.label ?? columnIndex}
+                              style={{
+                                width: RESTART_COLUMNS[columnIndex]?.width,
+                                paddingHorizontal: 8,
+                                paddingVertical: 6,
+                                borderRightWidth:
+                                  columnIndex === RESTART_COLUMNS.length - 1 ? 0 : 1,
+                                borderRightColor: theme.colors.border,
+                              }}
+                            >
+                              <Text
+                                selectable
+                                translate={false}
+                                style={{ color: cell.color, fontSize: 11 }}
+                              >
+                                {cell.text}
+                              </Text>
+                              {cell.subtext ? (
+                                <Text
+                                  selectable
+                                  translate={false}
+                                  style={{
+                                    color: theme.colors.statusDanger,
+                                    fontSize: 10,
+                                    lineHeight: 14,
+                                  }}
+                                >
+                                  {cell.subtext}
+                                </Text>
+                              ) : null}
+                            </View>
+                          ))}
+                        </View>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+              </View>
+            ) : null}
+          </>
+        ) : null}
+      </View>
+    </View>
+  );
+}

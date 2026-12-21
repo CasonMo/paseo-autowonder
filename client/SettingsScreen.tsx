@@ -2,7 +2,7 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/react-native";
 import { SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ScrollView, View } from "react-native";
 import { Text } from "./Text";
 import {
@@ -12,7 +12,6 @@ import {
 } from "../shared/contracts";
 import {
   Button,
-  Card,
   Chip,
   Divider,
   Input,
@@ -35,14 +34,17 @@ interface TestState {
   message: string;
 }
 
-function describeTest(result: {
-  ok: boolean;
-  toolCount: number;
-  serverName?: string;
-  serverVersion?: string;
-  protocolVersion?: string;
-  error?: string;
-}, t: (text: string, values?: Record<string, string | number | boolean>) => string): TestState {
+function describeTest(
+  result: {
+    ok: boolean;
+    toolCount: number;
+    serverName?: string;
+    serverVersion?: string;
+    protocolVersion?: string;
+    error?: string;
+  },
+  t: (text: string, values?: Record<string, string | number | boolean>) => string,
+): TestState {
   if (!result.ok) return { ok: false, message: result.error ?? t("连接失败") };
   const name = result.serverName ?? "AutoWonder";
   const version = result.serverVersion ? ` ${result.serverVersion}` : "";
@@ -55,6 +57,43 @@ function describeTest(result: {
       protocol: result.protocolVersion ? ` (MCP ${result.protocolVersion})` : "",
     }),
   };
+}
+
+function SettingsGroup({
+  title,
+  description,
+  children,
+  theme,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+  theme: PluginSurfaceProps["theme"];
+}) {
+  return (
+    <View
+      style={{
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        borderRadius: 10,
+        backgroundColor: theme.colors.surface1,
+        padding: 12,
+        gap: 10,
+      }}
+    >
+      <View style={{ gap: 3 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+          {title}
+        </Text>
+        {description ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 17 }}>
+            {description}
+          </Text>
+        ) : null}
+      </View>
+      {children}
+    </View>
+  );
 }
 
 export function SettingsPanel({
@@ -86,6 +125,7 @@ export function SettingsPanel({
   const [webError, setWebError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [syncedRevision, setSyncedRevision] = useState<string | null>(null);
+  const testSequenceRef = useRef(0);
 
   const ready = settings.status === "ready" ? settings : null;
 
@@ -102,36 +142,45 @@ export function SettingsPanel({
     setSyncedRevision(ready.revision);
   }, [ready, syncedRevision]);
 
-  const resultStyle = useMemo(
-    () => ({
-      color: testState?.ok ? theme.colors.statusSuccess : theme.colors.statusDanger,
-      fontSize: 12,
-      lineHeight: 18,
-    }),
-    [theme, testState?.ok],
-  );
-
   if (settings.status === "loading") {
     return <Loading theme={theme} label="读取插件配置…" />;
   }
   if (settings.status === "error") {
     return (
-      <Card theme={theme}>
+      <View
+        style={{
+          borderWidth: 1,
+          borderColor: theme.colors.statusDanger,
+          borderRadius: 10,
+          padding: 12,
+          gap: 8,
+          backgroundColor: theme.colors.surface1,
+        }}
+      >
         <Text translate={false} style={{ color: theme.colors.statusDanger, fontSize: 13 }}>
           {t("配置读取失败：{{error}}", { error: settings.error })}
         </Text>
-        <Button label="重新读取" onPress={() => void settings.reload()} theme={theme} />
-      </Card>
+        <Button label="重新读取" onPress={() => void settings.reload()} theme={theme} compact />
+      </View>
     );
   }
   if (settings.status === "invalid") {
     return (
-      <Card theme={theme}>
+      <View
+        style={{
+          borderWidth: 1,
+          borderColor: theme.colors.statusDanger,
+          borderRadius: 10,
+          padding: 12,
+          gap: 8,
+          backgroundColor: theme.colors.surface1,
+        }}
+      >
         <Text translate={false} style={{ color: theme.colors.statusDanger, fontSize: 13 }}>
           {t("配置数据无效：{{error}}", { error: settings.error })}
         </Text>
-        <Button label="重置配置" onPress={() => void settings.reset()} theme={theme} />
-      </Card>
+        <Button label="重置配置" onPress={() => void settings.reset()} theme={theme} compact />
+      </View>
     );
   }
 
@@ -164,8 +213,25 @@ export function SettingsPanel({
     return null;
   }
 
+  async function runPing(targetUrl: string): Promise<TestState> {
+    const sequence = ++testSequenceRef.current;
+    setTesting(true);
+    try {
+      const result = await ping({ url: targetUrl });
+      const state = describeTest(result, t);
+      if (sequence === testSequenceRef.current) setTestState(state);
+      return state;
+    } catch (error) {
+      const state = { ok: false, message: errorMessage(error) };
+      if (sequence === testSequenceRef.current) setTestState(state);
+      return state;
+    } finally {
+      if (sequence === testSequenceRef.current) setTesting(false);
+    }
+  }
+
   async function save() {
-    if (!ready) return;
+    if (!ready || saving || settings.saving) return;
     const nextUrl = url.trim();
     const nextWebBaseUrl = webBaseUrl.trim();
     const validation = validate(nextUrl);
@@ -217,8 +283,7 @@ export function SettingsPanel({
         documentCliConsent,
         uiLocale,
       });
-      const result = await ping({ url: nextUrl });
-      setTestState(describeTest(result, t));
+      void runPing(nextUrl);
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -227,6 +292,7 @@ export function SettingsPanel({
   }
 
   async function testConnection() {
+    if (testing) return;
     const nextUrl = url.trim();
     const validation = validate(nextUrl);
     if (validation) {
@@ -234,35 +300,32 @@ export function SettingsPanel({
       return;
     }
     setLocalError(null);
-    setTesting(true);
     setTestState(null);
-    try {
-      const result = await ping({ url: nextUrl });
-      setTestState(describeTest(result, t));
-    } catch (error) {
-      setTestState({ ok: false, message: errorMessage(error) });
-    } finally {
-      setTesting(false);
-    }
+    await runPing(nextUrl);
   }
 
+  const savedUrl = ready?.values.mcpUrl.trim() ?? "";
+
   return (
-    <View style={{ gap: 16 }}>
+    <View style={{ gap: 14 }}>
       {showHeader ? (
         <SectionHeader
           title="AutoWonder 连接"
-          subtitle="配置 MCP 连接、网页地址、工单轮询、风险雷达和文档 CLI 授权。"
+          subtitle="配置 MCP 连接、网页地址、工单轮询、风险雷达、文档 CLI 和界面语言。"
           theme={theme}
         />
       ) : null}
 
-      <Card theme={theme}>
+      <SettingsGroup
+        title="连接"
+        theme={theme}
+      >
         <LabeledField
           label="MCP URL"
           required
           hintIcon
+          hint="从 AutoWonder 的 MCP 接入页复制完整地址。地址里通常包含个人访问 token，请勿分享；它只保存在这台 daemon 的插件配置中。"
           error={localError}
-          hint="从 AutoWonder 的 MCP 接入页复制完整地址。地址里通常包含个人访问 token，请勿分享给他人；它只保存在这台 daemon 的插件配置中。"
           theme={theme}
         >
           <View style={{ gap: 8 }}>
@@ -277,7 +340,7 @@ export function SettingsPanel({
               theme={theme}
               secureTextEntry={!reveal}
             />
-            <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+            <Row gap={8}>
               <Button
                 label={reveal ? "隐藏 URL" : "显示 URL"}
                 theme={theme}
@@ -286,21 +349,83 @@ export function SettingsPanel({
                 onPress={() => setReveal((value) => !value)}
               />
               <Button
-                label={testing ? "测试中…" : "测试连接"}
+                label={testing ? "测试中…" : testState ? "重新测试" : "测试连接"}
                 theme={theme}
                 compact
                 icon={testing ? undefined : "PlugZap"}
-                disabled={testing}
+                disabled={testing || url.trim() === ""}
                 onPress={() => void testConnection()}
               />
-            </View>
+            </Row>
           </View>
         </LabeledField>
 
-        {testState ? <Text style={resultStyle}>{testState.message}</Text> : null}
-      </Card>
+        <View
+          style={{
+            borderWidth: 1,
+            borderColor: testState
+              ? testState.ok
+                ? theme.colors.statusSuccess
+                : theme.colors.statusDanger
+              : theme.colors.border,
+            borderRadius: 8,
+            backgroundColor: theme.colors.surface0,
+            padding: 9,
+            gap: 6,
+          }}
+        >
+          <Row gap={7}>
+            <View
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: 4,
+                backgroundColor: testState
+                  ? testState.ok
+                    ? theme.colors.statusSuccess
+                    : theme.colors.statusDanger
+                  : savedUrl
+                    ? theme.colors.statusSuccess
+                    : theme.colors.foregroundMuted,
+              }}
+            />
+            <Text
+              translate={false}
+              style={{
+                flex: 1,
+                color: testState
+                  ? testState.ok
+                    ? theme.colors.statusSuccess
+                    : theme.colors.statusDanger
+                  : theme.colors.foregroundMuted,
+                fontSize: 12,
+                lineHeight: 18,
+              }}
+            >
+              {testing
+                ? t("正在测试连接…")
+                : testState
+                  ? testState.message
+                  : savedUrl
+                    ? t("已保存连接，可随时测试当前地址。")
+                    : t("尚未保存 MCP URL")}
+            </Text>
+            {testState && !testState.ok && !testing ? (
+              <Button
+                label="重试"
+                theme={theme}
+                compact
+                onPress={() => void runPing(url.trim())}
+              />
+            ) : null}
+          </Row>
+          {savedUrl && testState?.ok && url.trim() !== savedUrl ? (
+            <Text style={textStyle(theme, 10, true)}>{t("当前修改测试通过，保存后生效。")}</Text>
+          ) : null}
+        </View>
+      </SettingsGroup>
 
-      <Card theme={theme}>
+      <SettingsGroup title="网页地址" theme={theme}>
         <LabeledField
           label="AutoWonder 网页地址（可选）"
           hintIcon
@@ -318,20 +443,15 @@ export function SettingsPanel({
             theme={theme}
           />
         </LabeledField>
-      </Card>
+      </SettingsGroup>
 
-      <Divider theme={theme} />
-
-      <View style={{ gap: 8 }}>
-        <Text style={textStyle(theme, 13)}>工单变化通知</Text>
-        <Text style={{ ...textStyle(theme, 12, true), lineHeight: 19 }}>
-          {t(
-            "daemon 只读取我参与的工单（每个状态最多 100 条），发现新增、状态、指派或内容变化后，在左上角 AutoWonder 菜单右侧显示提示。更早的工单不在变化检查范围内，轮询只读，不会修改数据。",
-          )}
-        </Text>
-      </View>
-
-      <Card theme={theme}>
+      <SettingsGroup
+        title="工单变化通知"
+        description={t(
+          "daemon 只读取我参与的工单（每个状态最多 100 条），发现新增、状态、指派或内容变化后，在左上角 AutoWonder 菜单右侧显示提示。更早的工单不在变化检查范围内，轮询只读，不会修改数据。",
+        )}
+        theme={theme}
+      >
         <LabeledField
           label="轮询间隔（秒）"
           hintIcon
@@ -349,26 +469,30 @@ export function SettingsPanel({
             theme={theme}
           />
         </LabeledField>
-      </Card>
-
-      <Card theme={theme}>
         <SettingsSwitch
           label={t("风险雷达")}
           hint={t("在工单看板顶部显示停滞、待决策、执行失败和计划未启动等风险统计。默认开启。")}
           value={riskRadarEnabled}
           onValueChange={setRiskRadarEnabled}
         />
+      </SettingsGroup>
+
+      <SettingsGroup title="文档与 CLI" theme={theme}>
+        <Text style={{ ...textStyle(theme, 11, true), lineHeight: 17 }}>
+          {t(
+            "下载工单文档时，首次会通过 npx 下载并运行 autowonder CLI；关闭时插件不会自动安装任何软件。",
+          )}
+        </Text>
         <SettingsSwitch
           label={t("允许自动下载 AutoWonder CLI")}
           hint={t("下载工单文档时，首次会通过 npx 下载 autowonder CLI。关闭时插件不会自动安装任何软件。")}
           value={documentCliConsent}
           onValueChange={setDocumentCliConsent}
         />
-      </Card>
+      </SettingsGroup>
 
-      <Card theme={theme}>
-        <Text style={textStyle(theme, 13)}>{t("界面语言")}</Text>
-        <Row gap={6} wrap>
+      <SettingsGroup title="界面" theme={theme}>
+        <Row gap={6}>
           {(
             [
               ["auto", t("跟随 Paseo")],
@@ -388,16 +512,10 @@ export function SettingsPanel({
         <Text style={textStyle(theme, 11, true)}>
           {t("保存全部设置后立即生效，无需重新加载插件。")}
         </Text>
-      </Card>
+      </SettingsGroup>
 
-      <Divider theme={theme} />
-
-      <View style={{ gap: 8 }}>
-        <Text style={textStyle(theme, 13)}>连接后可以做什么</Text>
-        <Text
-          translate={false}
-          style={{ ...textStyle(theme, 12, true), lineHeight: 19 }}
-        >
+      <SettingsGroup title="连接后可以做什么" theme={theme}>
+        <Text translate={false} style={{ ...textStyle(theme, 12, true), lineHeight: 19 }}>
           {[
             "· 工单：按工作区浏览、筛选、查看正文与评论，执行流转、指派、评论、编辑、暂停/恢复、交付恢复与取消。",
             "· 数字员工：查看在线状态与版本，提交审核、发布、设置默认 SDLC、绑定仓库与能力。",
@@ -409,31 +527,32 @@ export function SettingsPanel({
             .map((line) => t(line))
             .join("\n")}
         </Text>
-      </View>
-
-      {compact ? (
-        <Text translate={false} style={{ ...textStyle(theme, 11, true), lineHeight: 17 }}>
-          {t("移动端只展示核心字段；复杂的 JSON 参数建议在桌面端或工具控制台中编辑。")}
-        </Text>
-      ) : null}
+        {compact ? (
+          <Text translate={false} style={{ ...textStyle(theme, 11, true), lineHeight: 17 }}>
+            {t("移动端只展示核心字段；复杂的 JSON 参数建议在桌面端或工具控制台中编辑。")}
+          </Text>
+        ) : null}
+      </SettingsGroup>
 
       <Divider theme={theme} />
 
       <View style={{ gap: 8 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <Row gap={10}>
           <Button
-            label={saving ? "保存中…" : "保存全部设置"}
+            label={saving || settings.saving ? "保存中…" : "保存全部设置"}
             theme={theme}
             tone="primary"
-            icon={saving ? undefined : "Save"}
-            disabled={saving}
+            icon={saving || settings.saving ? undefined : "Save"}
+            disabled={saving || settings.saving}
             onPress={() => void save()}
           />
           <Text style={{ ...textStyle(theme, 11, true), flexShrink: 1 }}>
-            保存 MCP URL、网页地址、轮询间隔、风险雷达和 CLI 授权。
+            {t("保存 MCP URL、网页地址、轮询间隔、风险雷达和 CLI 授权。")}
           </Text>
-        </View>
-        {settings.saving ? <Text style={textStyle(theme, 12, true)}>正在写入配置…</Text> : null}
+        </Row>
+        {settings.saving ? (
+          <Text style={textStyle(theme, 12, true)}>{t("正在写入配置…")}</Text>
+        ) : null}
         {settings.saveError ? (
           <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
             {settings.saveError}

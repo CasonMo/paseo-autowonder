@@ -1,40 +1,25 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { useRpc, useSettings } from "@getpaseo/plugin/client";
+import { useSettings } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { useQueryClient } from "@tanstack/react-query";
-import { ackChangesRpc, autowonderSettings } from "./shared/contracts";
+import { autowonderSettings } from "./shared/contracts";
 import { BoardScreen } from "./client/BoardScreen";
 import { ChangeIndicator, ChangePopover } from "./client/ChangePopover";
-import { changesQueryKey, useChanges } from "./client/changes";
+import { useChanges } from "./client/changes";
 import { BOARD_SCREEN, SETTINGS_SCREEN } from "./client/constants";
 import { AUTO_WONDER_ICON_SVG, AutoWonderMark } from "./client/icons";
 import { AutoWonderSettingsScreen } from "./client/SettingsScreen";
-import {
-  I18nProvider,
-  preferenceFromSettings,
-  setHostLocale,
-} from "./client/i18n";
+import { I18nProvider, preferenceFromSettings, setHostLocale } from "./client/i18n";
+import { awScopeKey, settingsRevisionOf } from "./client/query";
 
 function AutoWonderItemContent({
+  host,
+  scope,
   currentScreen,
   theme,
   openScreen,
   openPopover,
-}: PluginSidebarItemProps) {
-  const changes = useChanges();
-  const ack = useRpc(ackChangesRpc);
-  const queryClient = useQueryClient();
-
-  async function markRead() {
-    if (!changes.data || changes.data.totalCount === 0) return;
-    try {
-      const state = await ack({});
-      queryClient.setQueryData(changesQueryKey, state);
-    } catch {
-      // The next poll keeps the indicator visible.
-    }
-  }
-
+}: PluginSidebarItemProps & { scope: string }) {
+  const changes = useChanges(scope);
   return (
     <SidebarRow
       icon={AutoWonderMark}
@@ -47,8 +32,8 @@ function AutoWonderItemContent({
         />
       }
       onPress={() => {
+        // Opening the workbench must not silently clear unread notifications.
         openScreen({ screenId: BOARD_SCREEN });
-        void markRead();
       }}
     />
   );
@@ -58,9 +43,10 @@ function AutoWonderItem(props: PluginSidebarItemProps) {
   const settings = useSettings(autowonderSettings);
   const preference =
     settings.status === "ready" ? preferenceFromSettings(settings.values) : "auto";
+  const scope = awScopeKey(props.host.id, settingsRevisionOf(settings));
   return (
     <I18nProvider preference={preference}>
-      <AutoWonderItemContent {...props} />
+      <AutoWonderItemContent {...props} scope={scope} />
     </I18nProvider>
   );
 }
@@ -86,9 +72,7 @@ export default function contribute(client: PluginClientContext) {
   }
   const localized = appLocale.toLowerCase().startsWith("zh");
   const screenTitle = localized ? "AutoWonder 工作台" : "AutoWonder Workbench";
-  const settingsTitle = localized
-    ? "AutoWonder 工作台设置"
-    : "AutoWonder Workbench settings";
+  const settingsTitle = localized ? "AutoWonder 工作台设置" : "AutoWonder Workbench settings";
   client.addScreen({
     id: BOARD_SCREEN,
     title: screenTitle,
